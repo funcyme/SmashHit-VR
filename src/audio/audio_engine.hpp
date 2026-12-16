@@ -34,8 +34,9 @@ public:
     void set_loop(int channel, std::shared_ptr<const Pcm> pcm, float volume, float pan);
     void stop_loop(int channel);
 
-    // The level music (Audio::playLevelMusic and friends). The calls lock the mixer.
-    void music_play(std::shared_ptr<const Pcm> track);
+    // The level music (Audio::playLevelMusic and friends). The calls lock the mixer. With loop the track restarts
+    // instead of running out: the menu's background music (Audio::playBackgroundMusic).
+    void music_play(std::shared_ptr<const Pcm> track, bool loop = false);
     void music_set_next(std::shared_ptr<const Pcm> track);
     void music_swap();
     void music_stop();

@@ -198,6 +198,37 @@ void test_flanger() {
     CHECK(std::abs(out[400] - 700) > 10);
 }
 
+// The menu's background music loops: a 3 s track (2 s skipped, 1 s audible) restarts instead of running out,
+// while a non-looping track ends in silence.
+void test_menu_music_loop() {
+    LevelMusic m;
+    m.play(constant_track(3.0f, 1000), false, true);
+    CHECK(m.active());
+    std::vector<std::int16_t> buf(0x1000);
+    for (int chunk = 0; chunk < 30; ++chunk) {  // about 1.4 trips round the 1 s of audible track
+        m.get_data(buf.data(), 0x2000);
+        m.report_played(0x2000);
+    }
+    CHECK(m.active());
+    CHECK(buf[0] == 1000 && buf[0xfff] == 1000);
+    LevelMusic once;
+    once.play(constant_track(3.0f, 1000));
+    for (int chunk = 0; chunk < 30; ++chunk) {
+        once.get_data(buf.data(), 0x2000);
+        once.report_played(0x2000);
+    }
+    CHECK(buf[0] == 0 && buf[0xfff] == 0);
+    // Through the mixer: still sounding two track lengths in.
+    AudioEngine e;
+    e.music_play(constant_track(3.0f, 1000), true);
+    const int chunk = 4410;  // frames per mix call (0.1 s)
+    std::vector<std::int16_t> out(static_cast<size_t>(chunk) * 2);
+    for (int i = 0; i < 40; ++i) e.mix(out.data(), chunk * 4);  // 4 s: past the 3 s track
+    int loud = 0;
+    for (std::int16_t s : out) loud = std::max(loud, std::abs(static_cast<int>(s)));
+    CHECK(loud > 0);
+}
+
 void test_soft_mix_clamps() {
     // Two loud tracks: the soft mix stays inside +-32767.
     LevelMusic m;
@@ -218,6 +249,7 @@ void test_soft_mix_clamps() {
 
 int main() {
     test_music_chain();
+    test_menu_music_loop();
     test_soft_mix_clamps();
     test_boss_loop();
     test_room_effects();

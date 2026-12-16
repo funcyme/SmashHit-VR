@@ -137,7 +137,12 @@ void Level::enter_room(Room& room) {
     if (i + 1 < rooms.size() && rooms[i].level != rooms[i + 1].level) room.level_boundary = true;
     if (!campaign || scripted_move) log("clearQuickSave");
     else quicksave_in = 3;
-    room_time = 0;
+    // Keep one frame of travel across the hand-off: seed room_time so the follow error keeps its incoming
+    // -speed * dt instead of restarting at 0 (which dipped and re-accelerated the camera for ~1 s per room).
+    const float seeded = speed > 0.0f && room_pace > 0.0f
+                             ? (room.z_to_room(camera.z) + speed * io_->dt) / (0.03125f * room_pace)
+                             : 0.0f;
+    room_time = seeded > 0.0f ? seeded : 0.0f;
     if (campaign && !scripted_move) io_->spec = std::to_string(rooms[static_cast<size_t>(room_index)].level);
     f2a0 = 0;
 }
@@ -166,9 +171,10 @@ void Level::reset() {
     end_t = 0, end_transition = false, room_pace = 0, pain = 0, quicksave_in = 0, dist_ach = 0, endless = false;
     streak_dist_ach = 0, stat_streak = 0, stat_balls = 0, stat_frames = 0;
     scoring_->first_scores = 0;
+    speed = 0, f2a4 = 0;  // enter_room seeds room_time from speed: a fresh run starts at 0
     enter_room(*current);
     io_->audio_e8 = 1;
-    f29c = 0, speed = 0, f2a4 = 0;
+    f29c = 0;
     scoring_->saved_streak = 0;
 }
 
@@ -631,8 +637,15 @@ void Level::update() {
         step = -(speed * dt);
     };
     if (!game_over) {
-        if (io.music_sync && !io.editor_flag) room_time = room_time * 0.9f + io.music_location * 0.1f;
-        else room_time = room_time + dt * scale;
+        // Chase the music clock at most ~realtime per frame (shrunk by the no-balls fade): after a boss the
+        // new track skips 2 s, and chasing that gap at 0.9/0.1 would surge the camera ~1 s into the checkpoint.
+        if (io.music_sync && !io.editor_flag) {
+            const float cap = 1.05f * dt * (1.0f - fade);
+            const float want = (io.music_location - room_time) * 0.1f;
+            room_time = room_time + std::clamp(want, -cap, cap);
+        } else {
+            room_time = room_time + dt * scale;
+        }
         float pace_base;
         if (boss) {
             room_time = f2a0;
@@ -755,7 +768,9 @@ void Level::update() {
             current = std::move(next);
             room_index = std::min(room_index + 1, static_cast<int>(rooms.size()) - 1);
             enter_room(*current);
-            if (!io.music_swap) log("playLevelMusic " + music_path(*current) + " 0");
+            // After a boss the level-music channel was stopped (or may never have been, on a long-range kill):
+            // always restart the next room's track instead of swapping whatever was still "playing".
+            if (boss || !io.music_swap) log("playLevelMusic " + music_path(*current) + " 0");
             else log("swapLevelMusic");
         }
     }
@@ -879,8 +894,9 @@ void Level::update() {
         }
     }
 
-    // Boss music and the boss loop of the camera.
-    if (boss) {
+    // Boss music and the boss loop of the camera. Re-check the room type: on a hand-off frame `boss` is
+    // still true for the room left, but `current` is the next room (this must not stopChannel its new track).
+    if (current->type.find("boss") != std::string::npos) {
         bool live_boss = false, close = false;
         for (const Room::ObstacleDef& def : current->obstacle_defs) {
             if (!def.live) continue;
@@ -903,7 +919,11 @@ void Level::update() {
                     log("setNextBossLoop music/boss_loop0.ogg 0");
                 }
             } else if (io.boss_loop_playing) {
-                log("setNextBossLoop music/boss_end.ogg 1");
+                // Only on first switching to boss_end (a long-range kill may not have stopped the level track).
+                if (io.boss_file.find("boss_end") == std::string::npos) {
+                    log("setNextBossLoop music/boss_end.ogg 1");
+                    log("stopChannel");
+                }
             }
         }
         if (close) {

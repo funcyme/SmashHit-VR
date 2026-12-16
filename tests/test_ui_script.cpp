@@ -34,10 +34,12 @@ struct Harness {
     std::vector<std::string> commands;
     GuiState gui;
     sh::Rand48 rng;
+    bool flat_menu = false;
     std::unique_ptr<UiScript> script;
 
     void start(const std::string& path) {
         UiEnv env;
+        env.flat_menu = flat_menu;
         env.read_text = [this](const std::string& p) -> std::optional<std::string> {
             auto it = files.find(p);
             if (it == files.end()) return std::nullopt;
@@ -197,9 +199,108 @@ end
 
 }  // namespace
 
+void test_menu_turn() {
+    // A card turned by mgSetZ narrows by the angle's cosine (the VR menu carousel); on a flat menu it faces
+    // forward instead (the phone original's facing checkpoint cards).
+    const char* script = R"(
+function init()
+  img = mgCreateImage("t.png")
+  mgSetOrigo(img, "center")
+  mgSetPos(img, 1000, 500)
+end
+function draw()
+  mgSetZ(0, 1.2)
+  mgDraw(img)
+end
+)";
+    Harness h;
+    h.files["ui/main.lua"] = script;
+    h.start("ui/main.lua");
+    const std::vector<UiBatch>& b = h.frame(at(0, 0));
+    const float narrowed = 100.0f * std::cos(1.2f);
+    check(!b.empty() && b[0].texture == "ui/t.png", "turned card draws");
+    check(near(b[0].vertices[0].x, 1000.0f - narrowed) && near(b[0].vertices[1].x, 1000.0f + narrowed),
+          "mgSetZ angle narrows the card");
+    Harness f;
+    f.flat_menu = true;
+    f.files["ui/main.lua"] = script;
+    f.start("ui/main.lua");
+    const std::vector<UiBatch>& fb = f.frame(at(0, 0));
+    check(!fb.empty() && near(fb[0].vertices[0].x, 900.0f) && near(fb[0].vertices[1].x, 1100.0f) &&
+              near(fb[0].vertices[0].y, 450.0f) && near(fb[0].vertices[2].y, 550.0f),
+          "flat_menu: a turned card faces forward");
+
+    // VR carousel: bx = 1024 + sin(ang)*1300 with mgSetZ((1-cos)*2000, -ang). Flat unwrap moves each card by
+    // 1300*(ang-sin(ang)) so equal angle steps stay equally spaced on screen.
+    const char* carousel = R"(
+function init()
+  a = mgCreateImage("t.png")
+  b = mgCreateImage("t.png")
+  mgSetOrigo(a, "center")
+  mgSetOrigo(b, "center")
+end
+function draw()
+  local ang0, ang1 = -0.4, -0.2
+  mgSetPos(a, 1024 + math.sin(ang0) * 1300, 768)
+  mgSetZ((1 - math.cos(-ang0)) * 2000, -ang0)
+  mgDraw(a)
+  mgSetPos(b, 1024 + math.sin(ang1) * 1300, 768)
+  mgSetZ((1 - math.cos(-ang1)) * 2000, -ang1)
+  mgDraw(b)
+end
+)";
+    Harness c;
+    c.flat_menu = true;
+    c.files["ui/main.lua"] = carousel;
+    c.start("ui/main.lua");
+    const std::vector<UiBatch>& cb = c.frame(at(0, 0));
+    // Same texture merges into one batch: two quads → 12 verts (6 per card).
+    check(!cb.empty() && cb[0].vertices.size() >= 12, "flat_menu carousel draws two cards");
+    const float mid0 = 0.5f * (cb[0].vertices[0].x + cb[0].vertices[1].x);
+    const float mid1 = 0.5f * (cb[0].vertices[6].x + cb[0].vertices[7].x);
+    check(near(mid0, 1024.0f + (-0.4f) * 1300.0f) && near(mid1, 1024.0f + (-0.2f) * 1300.0f) &&
+              near(mid1 - mid0, 0.2f * 1300.0f),
+          "flat_menu: carousel cards sit on equal steps");
+}
+
+void test_fullscreen_color() {
+    // mgFullScreenColor (the pause dim, the pain flash) is a head-locked batch: it carries only a colour
+    // and must not merge with the GUI-plane batches around it.
+    Harness h;
+    h.files["ui/main.lua"] = R"(
+function init()
+  img = mgCreateImage("t.png")
+  mgSetPos(img, 100, 100)
+end
+function draw()
+  mgDraw(img)
+  mgFullScreenColor(1, 0, 0, 0.5)
+  mgFullScreenColor(0, 0, 0, 0)
+  mgDraw(img)
+end
+)";
+    h.start("ui/main.lua");
+    const std::vector<UiBatch>& b = h.frame(at(0, 0));
+    int image_batches = 0, full_batches = 0;
+    for (const UiBatch& x : b) {
+        if (x.fullscreen) {
+            ++full_batches;
+            check(x.vertices.size() == 6, "fullscreen batch carries its own vertices");
+            check(near(x.vertices[0].color[0], 1.0f) && near(x.vertices[0].color[3], 0.5f),
+                  "fullscreen batch keeps the mgFullScreenColor colour");
+        } else if (x.texture == "ui/t.png") {
+            ++image_batches;
+        }
+    }
+    check(full_batches == 1, "one fullscreen batch (zero alpha draws nothing)");
+    check(image_batches == 2, "image batches around it stay separate");
+}
+
 int main() {
     test_picking();
     test_drag();
+    test_menu_turn();
+    test_fullscreen_color();
     if (g_failures) std::printf("%d FAILED\n", g_failures);
     return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

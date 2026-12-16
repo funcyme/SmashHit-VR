@@ -322,15 +322,19 @@ const BitmapFont* UiScript::font(const std::string& name, bool numbers) {
 }
 
 // Visual::getTransform: translate (position, mgSetZ depth), turn about Y by the mgSetZ angle, rotate, scale, move by
-// -origin. In the flat GUI viewport the depth has no visible effect and the turn narrows x by its cosine.
+// -origin. The turn narrows x by its cosine, except on a flat screen (flat_menu), where cards face forward.
 UiScript::Affine UiScript::local_transform(const Visual& v) const {
     const float a = v.rot.value(0), co = std::cos(a), si = std::sin(a);
     const float sx = v.scale.value(0), sy = v.scale.value(1);
-    const float turn = v.kind == Kind::kCanvas ? 1.0f : std::cos(depth_angle_);  // (canvases do not use it)
+    // (canvases do not use the turn)
+    const float turn = (v.kind == Kind::kCanvas || env_.flat_menu) ? 1.0f : std::cos(depth_angle_);
     Affine m;
     m.a = co * sx * turn, m.b = si * sx, m.c = -si * sy * turn, m.d = co * sy;
     m.tx = v.pos.value(0) - (m.a * v.origin[0] + m.c * v.origin[1]);
     m.ty = v.pos.value(1) - (m.b * v.origin[0] + m.d * v.origin[1]);
+    // Flat carousel: unwrap sin(ang)*1300 to arc length ang*1300 (equal angle steps stay equally spaced).
+    if (env_.flat_menu && depth_ != 0.0f && depth_angle_ != 0.0f)
+        m.tx += 1300.0f * (-depth_angle_ - std::sin(-depth_angle_));
     return m;
 }
 
@@ -347,7 +351,7 @@ void UiScript::stack_color(const Visual& v, float out[4]) const {
 void UiScript::emit(const std::string& texture, bool is_font, const float corners[4][2], const float uv[4][2],
                     const float color[4]) {
     if (batches_.empty() || batches_.back().texture != texture || batches_.back().font != is_font ||
-        batches_.back().clip != clip_ || batches_.back().menu_mesh)
+        batches_.back().clip != clip_ || batches_.back().menu_mesh || batches_.back().fullscreen)
         batches_.push_back({texture, is_font, clip_, {}});
     auto& out = batches_.back().vertices;
     for (int k : {0, 1, 2, 0, 2, 3})
@@ -741,10 +745,11 @@ void UiScript::register_bindings() {
     reg("mgFullScreenColor", [this](const ScriptArgs& a, ScriptRet&) {
         const float color[4] = {a.as_float(0), a.as_float(1), a.as_float(2), a.as_float(3)};
         if (!(color[3] > 0.0f)) return;
-        const float l = env_.screen_left, rgt = env_.screen_right, t = env_.visible_top, b = env_.visible_bottom;
-        const float c[4][2] = {{l, t}, {rgt, t}, {rgt, b}, {l, b}};
-        const float uv[4][2] = {};
-        emit("", false, c, uv, color);
+        // A head-locked batch (identity matrix), not a quad on the GUI plane.
+        UiBatch b;
+        b.fullscreen = true;
+        for (int k = 0; k < 6; ++k) b.vertices.push_back({0, 0, 0, 0, {color[0], color[1], color[2], color[3]}});
+        batches_.push_back(std::move(b));
     });
     reg("mgCreateSound", [this](const ScriptArgs& a, ScriptRet& r) {
         // Beside the script when it is there (menu/showmenu.ogg), else from the asset root (snd/...), as for images.

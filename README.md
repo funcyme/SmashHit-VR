@@ -19,6 +19,8 @@ You need:
 Steps:
 1. Download the zip from [Releases](../../releases) and extract it to a folder.
 2. Copy your APK into that folder and rename it `game.apk`.
+   Optional: if you also have a Smash Hit Android APK, [`apk-patcher`](apk-patcher/) can merge missing
+   assets into the Gear VR build for use as `game.apk` (do not install the patched file on a headset).
 3. Optional: double-click **Add to Steam.bat** to add **Smash Hit VR** to Steam and SteamVR (see below).
 4. Start your VR software, then play **Smash Hit VR** from Steam, or double-click `SmashHit-VR.exe`. It starts in your
    headset, or in a window if no VR runtime is ready.

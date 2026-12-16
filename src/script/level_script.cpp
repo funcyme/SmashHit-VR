@@ -587,6 +587,17 @@ void LevelScript::register_bindings() {
         obstacle_.state->cleared = level_->time;
         if (obstacle_.state->score > 0 && level_->on_clear) level_->on_clear(*obstacle_.state, obstacle_.id);
     };
+    fns["mgBodyDecal"] = [this](const ScriptArgs& a, ScriptRet&) {
+        // (body, cell, size x, size y, x, y, z, rx, ry, rz): a sprite on a body, stored in world space.
+        phys::RigidBody* b = level_->handles.get<phys::RigidBody>(a.as_handle(0));
+        if (!b || !obstacle_.state) return;
+        BodyDecal d;
+        d.cell = a.as_int(1);
+        d.size[0] = a.as_float(2), d.size[1] = a.as_float(3);
+        d.pos = phys::qi_transform(b->position, b->rotation, {a.as_float(4), a.as_float(5), a.as_float(6)});
+        d.rot = qmul(b->rotation, euler(a.as_float(7), a.as_float(8), a.as_float(9)));
+        obstacle_.state->decals.push_back(d);
+    };
     fns["mgCreateSound"] = [this](const ScriptArgs& a, ScriptRet& r) {
         // ResMan::acquireSound(name), kept in the script's list; returns its index.
         sounds.push_back(a.as_string(0));

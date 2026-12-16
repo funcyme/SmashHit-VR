@@ -49,12 +49,21 @@ private:
     std::map<void*, int> ids_;
 };
 
+// One mgBodyDecal sprite (the boss glow): in world space, resolved when the script's draw() runs.
+struct BodyDecal {
+    int cell = 0;                    // the sprite sheet cell (8x8 grid)
+    float size[2] = {1, 1};          // half size
+    phys::Vec3 pos{0, 0, 0};         // world position (body frame at draw time)
+    phys::Quat rot{0, 0, 0, 1};      // world orientation (body frame at draw time)
+};
+
 // An obstacle's streak state (Obstacle +0xb0..+0xc4): mgScore and mgClear write it, the game reads it.
 struct ObstacleState {
     float cleared = 0;                   // +0xb0: the level time of mgClear (0: not cleared)
     int score = 0;                       // +0xb4: mgScore: balls for clearing it (0: not part of the streak)
     bool missed = false;                 // +0xb8: the camera passed it while uncleared
     phys::Vec3 score_position{0, 0, 0};  // +0xbc
+    std::vector<BodyDecal> decals;       // mgBodyDecal's sprites this frame (cleared each update)
 };
 
 // A sound the game asked for (the audio backend comes later): a script sound by name (mgPlaySound, at the

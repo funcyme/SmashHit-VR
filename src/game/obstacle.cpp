@@ -24,7 +24,9 @@ bool Obstacle::load(const std::string& path) {
 
 void Obstacle::update(float dt, int game_frame, float camera_z) {
     time = time + dt;
+    state.decals.clear();
     script->tick(game_frame);
+    script->draw();  // the obstacle's draw(): mgBodyDecal sprites (the boss glow); a no-op without one
     done = !entities.empty();
     for (size_t i = 0; i < entities.size(); ++i) {
         const float z = entities[i]->bounds_min.z;

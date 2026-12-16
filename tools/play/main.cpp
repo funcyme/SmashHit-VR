@@ -59,6 +59,10 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -277,7 +281,7 @@ public:
             pending_next_ = {};
             background_ = true;
             engine_.set_music_channel(0, true, 1.0f, 1.0f);  // (its own channel in the original, never slowed)
-            engine_.music_play(decode_music(arg).get());
+            engine_.music_play(decode_music(arg).get(), true);  // looped: the menu never changes it
         } else if (cmd == "stopBackgroundMusic" || cmd == "stopLevelMusic") {
             pending_next_ = {};
             engine_.music_stop();
@@ -429,6 +433,9 @@ public:
         gl::GLuint fbo = 0;
         int w = 0, h = 0, slot = 0;
         Mat4 world, gui;
+        // Eye orientation (LOCAL) and half-FOV tangents, for the head-locked reticle (reticle_placement).
+        phys::Quat eye_orientation{0, 0, 0, 1};
+        float tan_left = 1, tan_right = 1, tan_up = 1, tan_down = 1;
     };
 
     // The level goes first: tearing down its rooms still reports to the player stats in records_, which is declared
@@ -635,6 +642,8 @@ public:
             env.visible_top = -256, env.visible_bottom = 1792;
             env.screen_left = 0, env.screen_right = 2048;
         }
+        // The VR menu's cylinder depth is drawn on the flat GUI plane here; unwrap it until menu_view is ported.
+        env.flat_menu = true;
         return env;
     }
 
@@ -796,6 +805,7 @@ public:
         io_.paused = false;
         level_->reset();
         level_loaded_ = true;
+        // No recenter on a level start: the startup/manual heading and origin carry over from the menu.
         std::printf("level start %s: room %d (%s), %d balls\n", level_name_.c_str(), level_->room_index,
                     rooms[static_cast<size_t>(level_->room_index)].type.c_str(), balls);
     }
@@ -803,7 +813,8 @@ public:
     // Game::stopLevel, once the menu covers the screen.
     void stop_level() {
         level_loaded_ = false;
-        if (effects_.out) audio_.handle("stopLevelMusic"), audio_.handle("stopBossLoop");  // Game::stopLevel, Level::stop
+        // Only the boss loop: enter_state(1) already replaced the level music with the menu's background music.
+        if (effects_.out) audio_.handle("stopBossLoop");  // Level::stop
         // Game::stopLevel also unloads the HUD scene. Its boxes leave the modal slots with it: a pause menu left modal
         // ("menu" from the pause menu) would otherwise block every menu box.
         hud_.reset();
@@ -815,6 +826,8 @@ public:
             quit_ = true;
             return;
         }
+        // While S's "paused" property is on, Esc must not open the game's own pause menu on top of it.
+        if (state_ == 3 && io_.properties["paused"] != "0") return;
         if (state_ == 1 && menu_) menu_->handle_command("back");
         if (state_ == 3 && hud_) hud_->handle_command("back");
     }
@@ -851,6 +864,7 @@ public:
     }
     void vr_input(phys::Quat head, const play::VrPose* hand, bool down) {
         io_.camera_rotation = head;
+        aim_pose_valid_ = hand && hand->valid;  // the aim pose exists, whatever way it points (the reticle reads this)
         if (!hand) return;
         vr_aim_ = hand->orientation;
         const phys::Vec3 o = hand->position, d = phys::qi_rotate(hand->orientation, {0, 0, -1});
@@ -862,12 +876,20 @@ public:
             set_pointer(-1e6f, -1e6f, false);
         }
     }
+    // Startup-only recenter (see start_level), run by the loop on the first valid head pose.
+    bool recenter_requested() const { return recenter_requested_; }
+    void clear_recenter_request() { recenter_requested_ = false; }
     // One eye: the world from the level camera moved by the eye's place in the LOCAL space and turned by the level
     // roll (the original Display adds 0.0325 sideways; the runtime's eye poses replace that), the runtime's lens
     // angles with the game's near and far (0.2, 100); the GUI plane in the LOCAL space as above.
     View eye_view(const play::VrEye& e, gl::GLuint fbo, int w, int h, int slot) const {
         View v;
         v.fbo = fbo, v.w = w, v.h = h, v.slot = slot;
+        v.eye_orientation = phys::normalized(e.pose.orientation);
+        v.tan_left = std::tan(-e.angle_left), v.tan_right = std::tan(e.angle_right);
+        v.tan_up = std::tan(e.angle_up), v.tan_down = std::tan(-e.angle_down);
+        for (float* t : {&v.tan_left, &v.tan_right, &v.tan_up, &v.tan_down})
+            if (!(*t > 0.01f)) *t = 1.0f;
         const float n = 0.2f, f = 100.0f;
         const float l = n * std::tan(e.angle_left), r = n * std::tan(e.angle_right);
         const float t = n * std::tan(e.angle_up), b = n * std::tan(e.angle_down);
@@ -921,7 +943,13 @@ public:
         io_.dt = 1.0f / 60.0f;
         io_.frame = frame_;
         io_.key_fast = fast;
-        io_.key_pause_pressed = pause_pressed;
+        // S suspends the whole engine through "paused", not the Level's local toggle. Only in a level.
+        io_.key_pause_pressed = false;
+        if (pause_pressed && state_ == 3 && level_loaded_) {
+            const bool paused = io_.properties["paused"] != "0";
+            io_.properties["paused"] = paused ? "0" : "1";
+            io_.paused = !paused;
+        }
         const bool firing = throw_ball || held;
         io_.touch_pressed = throw_ball;
         io_.has_touch = firing;
@@ -1180,6 +1208,8 @@ public:
         decal_verts_.clear();
         game::decal_sprites(*level_->current, level_->camera, scoring_.player_mode, sprite_verts_, decal_verts_);
         if (level_->next) game::decal_sprites(*level_->next, level_->camera, scoring_.player_mode, sprite_verts_, decal_verts_);
+        game::body_decals(*level_->current, level_->camera, sprite_verts_);
+        if (level_->next) game::body_decals(*level_->next, level_->camera, sprite_verts_);
         game::obstacle_score_sprites(*level_->current, world_, level_->camera, level_->sim_time, sprite_verts_, shadow_verts_);
         draw_reflections(view_proj, lower, upper);
         draw_shadows(view_proj);
@@ -1348,7 +1378,7 @@ public:
         // (With head aiming and no reticle, as the Gear VR played, it is hidden only while a level runs unpaused: the
         // menus and the pause menu keep it.)
         const bool playing = state_ == 3 && requested_ == 3 && level_loaded_ && pause_blend_ == 0.0f;
-        if (vr_ && pointer_.x > -1e5f && !(records_.aim == Aim::kGearVr && playing)) {  // ours: where the pointer meets the GUI plane
+        if (vr_ && !(records_.aim == Aim::kGearVr && playing)) {
             // The red scope reticle (reticle.hpp), made once and kept with the UI textures under a name the game's
             // assets can't have. About 1.5 degrees across; a little smaller while the trigger is held.
             static const std::string kReticle = "#reticle";
@@ -1356,13 +1386,41 @@ public:
                 const Image img = play::make_reticle(512);
                 ui_textures_[kReticle] = UiTexture{upload_texture(img), img.width, img.height};
             }
-            ui::UiBatch reticle;
-            reticle.texture = kReticle;
-            const float r = pointer_.down ? 56.0f : 64.0f, x = pointer_.x, y = pointer_.y;
-            for (const auto& c : {std::array<float, 4>{x - r, y - r, 0, 0}, {x + r, y - r, 1, 0}, {x + r, y + r, 1, 1},
-                                  {x - r, y - r, 0, 0}, {x + r, y + r, 1, 1}, {x - r, y + r, 0, 1}})
-                reticle.vertices.push_back({c[0], c[1], c[2], c[3], {1, 1, 1, 1}});
-            draw_ui_batches({reticle});
+            const float tan_radius = (pointer_.down ? 56.0f : 64.0f) * kGuiScale / kGuiDistance;
+            // Head-locked at a fixed angular size (identity matrix), unlike the old GUI-plane marker.
+            auto draw_locked = [&](const play::ReticlePlacement& p) {
+                if (!p.visible) return;
+                ui::UiBatch reticle;
+                reticle.fullscreen = true;
+                reticle.texture = kReticle;
+                const float x0 = p.cx - p.hx, x1 = p.cx + p.hx, y0 = p.cy - p.hy, y1 = p.cy + p.hy;
+                for (const auto& c : {std::array<float, 4>{x0, y1, 0, 0}, {x1, y1, 1, 0}, {x1, y0, 1, 1},
+                                      {x0, y1, 0, 0}, {x1, y0, 1, 1}, {x0, y0, 0, 1}})
+                    reticle.vertices.push_back({c[0], c[1], c[2], c[3], {1, 1, 1, 1}});
+                draw_ui_batches({reticle});
+            };
+            if (records_.aim != Aim::kHand) {
+                // Head aiming: where the head looks, i.e. the middle of the view.
+                if (aim_pose_valid_)
+                    draw_locked(play::reticle_placement({0, 0, -1}, view_.tan_left, view_.tan_right, view_.tan_up, view_.tan_down,
+                                                        tan_radius));
+            } else if (playing) {
+                // Hand aiming in a level: where the hand points in the eye's view (roll cancels).
+                if (aim_pose_valid_) {
+                    const phys::Vec3 dir_eye = phys::qi_rotate_inverse(view_.eye_orientation, phys::qi_rotate(vr_aim_, {0, 0, -1}));
+                    draw_locked(play::reticle_placement(dir_eye, view_.tan_left, view_.tan_right, view_.tan_up, view_.tan_down,
+                                                        tan_radius));
+                }
+            } else if (pointer_.x > -1e5f) {
+                // Hand aiming in the menus: the marker on the GUI plane, where the hand's ray picks, as before.
+                ui::UiBatch reticle;
+                reticle.texture = kReticle;
+                const float r = pointer_.down ? 56.0f : 64.0f, x = pointer_.x, y = pointer_.y;
+                for (const auto& c : {std::array<float, 4>{x - r, y - r, 0, 0}, {x + r, y - r, 1, 0}, {x + r, y + r, 1, 1},
+                                      {x - r, y - r, 0, 0}, {x + r, y + r, 1, 1}, {x - r, y + r, 0, 1}})
+                    reticle.vertices.push_back({c[0], c[1], c[2], c[3], {1, 1, 1, 1}});
+                draw_ui_batches({reticle});
+            }
         }
         if (fresh) {
             gui_.end_frame(pointer_.released);
@@ -1371,14 +1429,11 @@ public:
             pointer_.pressed = pointer_.released = false;
         }
         if (state_fade_ > 0.0f) {
-            const float s = gui_scale(), off = gui_offset(), ox = gui_offset_x();
-            float t = -off / s, b = (static_cast<float>(height_) - off) / s;
-            float l = -ox / s, r = (static_cast<float>(width_) - ox) / s;  // the whole window
-            if (vr_) t = l = -40000.0f, b = r = 40000.0f;                   // in the headset: all around the GUI plane
+            // Head-locked like mgFullScreenColor, so the fade covers the view wherever the head looks.
             ui::UiBatch fade;
+            fade.fullscreen = true;
             const float a = state_fade_;
-            for (const auto& c : {std::array<float, 2>{l, t}, {r, t}, {r, b}, {l, t}, {r, b}, {l, b}})
-                fade.vertices.push_back({c[0], c[1], 0, 0, {0, 0, 0, a}});
+            for (int k = 0; k < 6; ++k) fade.vertices.push_back({0, 0, 0, 0, {0, 0, 0, a}});
             draw_ui_batches({fade});
         }
     }
@@ -1416,6 +1471,31 @@ public:
         gl::BindBuffer(gl::ARRAY_BUFFER, dyn_vbo_);
         gl::EnableVertexAttribArray(p), gl::EnableVertexAttribArray(t), gl::EnableVertexAttribArray(c);
         for (const ui::UiBatch& b : batches) {
+            if (b.fullscreen) {
+                // Head-locked overlay (identity matrix): textured batches carry NDC corners/uvs in their
+                // vertices; plain ones are a solid triangle over the whole framebuffer.
+                if (b.vertices.empty()) continue;
+                gl::Disable(gl::SCISSOR_TEST);
+                const Mat4 identity;
+                gl::UniformMatrix4fv(ui_shader_.uniform("uMvpMatrix"), 1, gl::FALSE_, identity.m);
+                const UiTexture* tex = b.texture.empty() ? nullptr : ui_texture(b.texture);
+                const float* col = b.vertices[0].color;
+                const ui::UiVertex tri[3] = {{-1, -1, 0, 0, {col[0], col[1], col[2], col[3]}},
+                                             {3, -1, 0, 0, {col[0], col[1], col[2], col[3]}},
+                                             {-1, 3, 0, 0, {col[0], col[1], col[2], col[3]}}};
+                const ui::UiVertex* verts = tex ? b.vertices.data() : tri;
+                const auto count = tex ? b.vertices.size() : size_t{3};
+                const float mode[4] = {tex ? 1.0f : 0.0f, 0, 0, 0};
+                gl::Uniform4fv(ui_shader_.uniform("uMode"), 1, mode);
+                if (tex) gl::BindTexture(gl::TEXTURE_2D, tex->tex);
+                gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(count * sizeof(ui::UiVertex)), verts, gl::STREAM_DRAW);
+                gl::VertexAttribPointer(p, 2, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, x)));
+                gl::VertexAttribPointer(t, 2, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, u)));
+                gl::VertexAttribPointer(c, 4, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, color)));
+                gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(count));
+                gl::UniformMatrix4fv(ui_shader_.uniform("uMvpMatrix"), 1, gl::FALSE_, m.m);
+                continue;
+            }
             const UiTexture* tex = b.texture.empty() ? nullptr : ui_texture(b.texture);
             if (!b.texture.empty() && !tex) continue;
             const float mode[4] = {tex ? (b.font ? 2.0f : 1.0f) : 0.0f, 0, 0, 0};
@@ -1803,7 +1883,9 @@ private:
     std::vector<ui::UiBatch> ui_world_, ui_menu_, ui_hud_;  // this frame's UI batches
     bool no_hud_ = false;        // --no-hud
     bool vr_ = false;            // --vr: the headset gives the head, the aim and the GUI pointer
+    bool aim_pose_valid_ = false;  // the last vr_input's aim pose (hand or head) was tracked
     phys::Quat vr_aim_{0, 0, 0, 1};  // the aiming hand's orientation (LOCAL space)
+    bool recenter_requested_ = true;  // XrRig::recenter once at startup, on the first valid head pose
 
     ShaderProgram room_, clear_, sprite_, basic_, basic_glass_, bodytex_, glass_, glass_tex_, metal_, shadow_, ball_, body_depth_, body_refl_, sprite_refl_,
         ui_shader_;
@@ -1993,20 +2075,29 @@ int run(const Options& opt) {
             if (xr) {
                 if (!xr->poll()) running = false;
                 if (xr->session_running()) xr_frame = xr->begin_frame(xs);
+                // A held mouse button counts as the throw held, even without a headset frame.
+                float mcx = 0, mcy = 0;
+                const bool mouse_held = (SDL_GetMouseState(&mcx, &mcy) & SDL_BUTTON_LMASK) != 0;
                 if (xr_frame) {
                     if (xs.throw_pressed[0] && !xs.throw_pressed[1]) hand = 0;
                     if (xs.throw_pressed[1]) hand = 1;
                     if (xs.throw_pressed[hand]) xr_throw = true;
-                    held = xs.throw_down[hand];
+                    held = xs.throw_down[hand] || mouse_held;
                     const play::VrPose& aim = xs.aim[hand];
                     // Hand aiming, or head aiming as on the Gear VR (the trigger stands in for its touchpad tap), with
                     // or without the reticle; the A / X button (grip on Vive and Windows MR) or G cycles the three.
                     if (xs.aim_toggle_pressed) game.next_aim();
                     const play::VrPose& pointer = game.head_aim() ? xs.head : aim;
-                    game.vr_input(xs.head.valid ? xs.head.orientation : phys::Quat{}, pointer.valid ? &pointer : nullptr,
-                                  xs.throw_down[hand]);
+                    if (game.recenter_requested() && xs.head.valid) {
+                        xr->recenter();
+                        game.clear_recenter_request();
+                    }
+                    // down = held (trigger or mouse), so menus can be clicked with the mouse too.
+                    game.vr_input(xs.head.valid ? xs.head.orientation : phys::Quat{}, pointer.valid ? &pointer : nullptr, held);
                     if (xs.back_pressed) game.back();
                     if (xs.recenter_pressed) xr->recenter();
+                } else {
+                    held = mouse_held;
                 }
             } else {
                 float cx = 0, cy = 0;
@@ -2106,15 +2197,59 @@ int run(const Options& opt) {
     return result;
 }
 
+void print_usage(const char* prog, FILE* out) {
+    std::fprintf(out,
+                 "usage: %s <game.apk> [options]\n"
+                 "  --room N        skip the menu and start at campaign room N\n"
+                 "  --mode M        player mode (default 1)\n"
+                 "  --balls B       starting balls (default 25)\n"
+                 "  --frames N      run N frames, then exit (with --screenshot: the last frame is saved)\n"
+                 "  --screenshot F  save the last frame as PNG (needs --frames)\n"
+                 "  --autofire K    shoot at the screen centre every K frames\n"
+                 "  --mute          no sound\n"
+                 "  --click F:X:Y   press the pointer at window pixel (X, Y) on frame F (repeatable)\n"
+                 "  --hold F:T      hold the pointer at the window centre from frame F to T\n"
+                 "  --powerup F:T   activate power-up type T on frame F\n"
+                 "  --back F        the game's back key (Esc) on frame F (repeatable)\n"
+                 "  --vr            play in an OpenXR headset (the window mirrors the left eye)\n"
+                 "  --gaze          with --vr: head aiming and no reticle, as the Gear VR original\n"
+                 "  --realtime      with --frames: step at 60 Hz of real time\n"
+                 "  --size WxH      window size in pixels (default 1280x720)\n"
+                 "  --no-hud        do not draw the in-level HUD (ball counter)\n"
+                 "  --logo W:TOP    with --screenshot: the game's logo on it (fractions of the width/height)\n"
+                 "  --help          show this help, then exit\n"
+                 "       %s <game.apk> --export-art DIR\n"
+                 "                  write the game's logo and app icon from the APK to DIR, then exit\n",
+                 prog, prog);
+}
+
+#ifdef _WIN32
+// Console-subsystem build: drop a double-click's own console; a terminal launch keeps the parent's.
+void free_owned_console() {
+    HWND wnd = GetConsoleWindow();
+    if (!wnd) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(wnd, &pid);
+    if (pid == GetCurrentProcessId()) FreeConsole();
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--help" || a == "-h") {
+            print_usage(argv[0], stdout);
+            return 0;
+        }
+    }
+#ifdef _WIN32
+    free_owned_console();
+#endif
     Options opt;
     if (!parse_args(argc, argv, opt)) {
-        std::fprintf(stderr,
-                     "usage: %s <game.apk> [--room N] [--mode M] [--balls B] [--frames N] [--screenshot OUT.png] [--autofire K] [--mute] [--realtime] [--size WxH] [--no-hud] [--logo W:TOP]\n"
-                     "       %s <game.apk> --export-art DIR\n",
-                     argv[0], argv[0]);
+        print_usage(argv[0], stderr);
         return 2;
     }
     if (!opt.screenshot.empty() && tools::refuse_source_tree(opt.screenshot)) {

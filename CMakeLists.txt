@@ -131,9 +131,10 @@ target_include_directories(sh_play PRIVATE tools)
 target_link_libraries(sh_play PRIVATE sh_assets sh_render sh_game sh_audio sh_ui SDL3::SDL3 OpenXR::openxr_loader)
 if(WIN32)
   target_link_libraries(sh_play PRIVATE opengl32)
-  # A windowed program (no console) named SmashHit-VR.exe, with its icon and version details.
+  # Console subsystem (WIN32_EXECUTABLE would return immediately in PowerShell); main drops an owned console.
+  # Icon and version details from the .rc.
   target_sources(sh_play PRIVATE packaging/smashhit-vr.rc)
-  set_target_properties(sh_play PROPERTIES OUTPUT_NAME SmashHit-VR WIN32_EXECUTABLE ON)
+  set_target_properties(sh_play PROPERTIES OUTPUT_NAME SmashHit-VR WIN32_EXECUTABLE OFF)
 else()
   # Linux: GLX for the OpenXR session (see tools/play/xr.cpp).
   find_package(OpenGL REQUIRED COMPONENTS OpenGL GLX)
@@ -146,7 +147,8 @@ endif()
 enable_testing()
 target_include_directories(sh_assets PUBLIC ${STB_INCLUDE_DIR})
 foreach(pair "asset_decode;sh_assets" "segment_mesh;sh_assets" "physics_solver;sh_physics" "audio;sh_audio"
-             "ui_script;sh_ui" "menu_backdrop;sh_game" "player_records;sh_game" "reticle;sh_assets")
+             "ui_script;sh_ui" "menu_backdrop;sh_game" "player_records;sh_game" "reticle;sh_assets"
+             "level_script;sh_script")
   list(GET pair 0 name)
   list(GET pair 1 lib)
   add_executable(test_${name} tests/test_${name}.cpp)

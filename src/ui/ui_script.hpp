@@ -37,6 +37,8 @@ struct UiEnv {
     float visible_top = 192, visible_bottom = 1344, visible_left = 0, visible_right = 2048;
     // The whole output in GUI units, for mgFullScreenColor (on the PC the window is wider than the layout square).
     float screen_left = 0, screen_right = 2048;
+    // Flat GUI plane: mgSetZ's turn is ignored and the VR carousel's X is unwrapped to arc length (see local_transform).
+    bool flat_menu = false;
 };
 
 // The pointer in GUI coordinates (the mouse, or the first touch).
@@ -75,6 +77,9 @@ struct UiBatch {
     std::optional<std::array<float, 4>> clip;
     std::vector<UiVertex> vertices;
     bool menu_mesh = false;
+    // A head-locked overlay (mgFullScreenColor, the VR reticle): drawn with an identity matrix, not on the GUI
+    // plane. Without a texture only color[4] is used (a solid triangle); with one, positions/uvs are NDC corners.
+    bool fullscreen = false;
 };
 
 class UiScript {
