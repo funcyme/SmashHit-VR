@@ -37,8 +37,12 @@ struct UiEnv {
     float visible_top = 192, visible_bottom = 1344, visible_left = 0, visible_right = 2048;
     // The whole output in GUI units, for mgFullScreenColor (on the PC the window is wider than the layout square).
     float screen_left = 0, screen_right = 2048;
-    // Flat GUI plane: mgSetZ's turn is ignored and the VR carousel's X is unwrapped to arc length (see local_transform).
+    // Flat GUI plane: mgSetZ's depth and turn are ignored (z = 0) and the VR carousel's X is unwrapped to arc
+    // length (see point3). Off (VR): batches carry true GUI depth, as Visual::getTransform builds it.
     bool flat_menu = false;
+    // The eye in GUI space (x, y, z toward the viewer from the z = 0 plane): a 3D point projects onto that plane
+    // from here for picking. The VR tool sets it to (1024, 768, distance / scale).
+    float eye_x = 1024.0f, eye_y = 768.0f, eye_z = 2500.0f;
 };
 
 // The pointer in GUI coordinates (the mouse, or the first touch).
@@ -65,7 +69,7 @@ private:
 };
 
 struct UiVertex {
-    float x, y, u, v;
+    float x, y, z, u, v;  // GUI space; z is mgSetZ depth toward the viewer (0 on a flat plane / fullscreen)
     float color[4];
 };
 // Triangles with one texture ("" for a solid colour); font batches take their alpha from the texture. A clip rectangle
@@ -151,12 +155,14 @@ private:
     Visual* visual(int handle);
     std::string resolve(const std::string& name) const;
     const BitmapFont* font(const std::string& name, bool numbers);
-    Affine local_transform(const Visual& v) const;  // pos * rot * scale * -origin
-    void box_corners(const Affine& m, float x0, float y0, float x1, float y1, float out[4][2]) const;
+    Affine local_transform(const Visual& v) const;  // pos * rot * scale * -origin (the canvas stack's 2D form)
+    // Visual::getTransform for one point, in GUI space: stack * (T(pos, depth) * Ry(depth_angle) * Rz * scale * -origin).
+    void point3(const Visual& v, float px, float py, float out[3]) const;
+    void box_corners3(const Visual& v, float x0, float y0, float x1, float y1, float out[4][3]) const;
     void stack_color(const Visual& v, float out[4]) const;
-    void emit(const std::string& texture, bool font, const float corners[4][2], const float uv[4][2], const float color[4]);
+    void emit(const std::string& texture, bool font, const float corners[4][3], const float uv[4][2], const float color[4]);
     void draw_visual(Visual& v);
-    void draw_ui(Visual& v, const Affine& m, const float color[4]);
+    void draw_ui(Visual& v, const float color[4]);
     void draw_pie(const Visual& v, float fraction);
     void push_canvas(Visual& canvas);
     void pop_canvas();

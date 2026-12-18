@@ -84,8 +84,9 @@ using namespace sh;
 
 namespace {
 
-// Our 2D shader for the UI layer's batches (uMode.x: 0 solid colour, 1 texture * colour, 2 font: the colour with the
-// texture's alpha). The game's 2dtex/font shaders take one uniform colour per draw instead of per vertex.
+// Our shader for the UI layer's batches (positions are GUI 3D; uMode.x: 0 solid colour, 1 texture * colour, 2 font:
+// the colour with the texture's alpha). The game's 2dtex/font shaders take one uniform colour per draw instead of per
+// vertex.
 constexpr const char* kUiShader = R"(
 uniform mat4 uMvpMatrix;
 uniform sampler2D uTexture0;
@@ -93,14 +94,14 @@ uniform vec4 uMode;
 varying vec2 vTexCoord;
 varying vec4 vColor;
 #ifdef VERTEX
-attribute vec2 aPosition;
+attribute vec3 aPosition;
 attribute vec2 aTexCoord;
 attribute vec4 aColor;
 void main(void)
 {
 	vTexCoord = aTexCoord;
 	vColor = aColor;
-	gl_Position = uMvpMatrix * vec4(aPosition, 0.0, 1.0);
+	gl_Position = uMvpMatrix * vec4(aPosition, 1.0);
 }
 #endif
 #ifdef FRAGMENT
@@ -641,9 +642,13 @@ public:
         if (vr_) {  // the GUI plane as the VR build's eye square saw it
             env.visible_top = -256, env.visible_bottom = 1792;
             env.screen_left = 0, env.screen_right = 2048;
+            env.eye_z = kGuiDistance / kGuiScale;  // the eye past the z = 0 plane, for picking in 3D (see UiEnv)
         }
-        // The VR menu's cylinder depth is drawn on the flat GUI plane here; unwrap it until menu_view is ported.
-        env.flat_menu = true;
+        // In VR the menu keeps the original's cylinder in true 3D: the script puts cards on the arc
+        // (sin(angle) * radius, depth (1 - cos) * radius) and mgSetZ tilts them tangent to it; the batches carry
+        // that depth through Display::update's GUI viewport (eye_view's plane). On the flat window the carousel is
+        // unwrapped instead (equal steps, cards facing the player).
+        env.flat_menu = !vr_;
         return env;
     }
 
@@ -907,7 +912,8 @@ public:
         const phys::Vec3 off = phys::qi_rotate(roll, e.pose.position);
         const phys::Quat rot = phys::qi_mul(phys::axis_angle({0, 0, 1}, -display_.shake_roll), phys::qi_mul(roll, e.pose.orientation));
         v.world = proj * inverse_pose(level_->camera + off + display_.shake_offset, rot);
-        Mat4 plane;  // GUI units to the LOCAL space
+        Mat4 plane;  // GUI units to the LOCAL space: Display::update's GUI viewport, scale (0.004, -0.004, 0.004) *
+                     // translate (-1024, -768, 0), its camera 10 in front of the head (the z scale carries mgSetZ depth)
         plane.m[0] = kGuiScale, plane.m[5] = -kGuiScale, plane.m[10] = kGuiScale;
         plane.m[12] = -1024.0f * kGuiScale, plane.m[13] = 768.0f * kGuiScale, plane.m[14] = -kGuiDistance;
         v.gui = proj * inverse_pose(e.pose.position, e.pose.orientation) * plane;
@@ -1356,9 +1362,9 @@ public:
         return it->second.tex ? &it->second : nullptr;
     }
 
-    // Game::draw's UI part: the menu's world pass and its screens while the transition shows the menu (mgSetZ depth
-    // and the menu backdrop are not ported: the world pass draws flat), the HUD while it is not hidden, then
-    // GuiBox::tick, then the state-change fade as black over everything (its look is assumed).
+    // Game::draw's UI part: the menu's world pass and its screens while the transition shows the menu (the menu
+    // backdrop mesh is not ported; mgSetZ depth goes through the GUI viewport), the HUD while it is not hidden,
+    // then GuiBox::tick, then the state-change fade as black over everything (its look is assumed).
     // The scripts draw once per game step, as the original ticks and draws in lockstep (the menu counts its loading
     // frames in draw()); a second eye, or a display frame without a step, draws the same batches again.
     void draw_ui() {
@@ -1396,7 +1402,7 @@ public:
                 const float x0 = p.cx - p.hx, x1 = p.cx + p.hx, y0 = p.cy - p.hy, y1 = p.cy + p.hy;
                 for (const auto& c : {std::array<float, 4>{x0, y1, 0, 0}, {x1, y1, 1, 0}, {x1, y0, 1, 1},
                                       {x0, y1, 0, 0}, {x1, y0, 1, 1}, {x0, y0, 0, 1}})
-                    reticle.vertices.push_back({c[0], c[1], c[2], c[3], {1, 1, 1, 1}});
+                    reticle.vertices.push_back({c[0], c[1], 0, c[2], c[3], {1, 1, 1, 1}});
                 draw_ui_batches({reticle});
             };
             if (records_.aim != Aim::kHand) {
@@ -1418,7 +1424,7 @@ public:
                 const float r = pointer_.down ? 56.0f : 64.0f, x = pointer_.x, y = pointer_.y;
                 for (const auto& c : {std::array<float, 4>{x - r, y - r, 0, 0}, {x + r, y - r, 1, 0}, {x + r, y + r, 1, 1},
                                       {x - r, y - r, 0, 0}, {x + r, y + r, 1, 1}, {x - r, y + r, 0, 1}})
-                    reticle.vertices.push_back({c[0], c[1], c[2], c[3], {1, 1, 1, 1}});
+                    reticle.vertices.push_back({c[0], c[1], 0, c[2], c[3], {1, 1, 1, 1}});
                 draw_ui_batches({reticle});
             }
         }
@@ -1433,7 +1439,7 @@ public:
             ui::UiBatch fade;
             fade.fullscreen = true;
             const float a = state_fade_;
-            for (int k = 0; k < 6; ++k) fade.vertices.push_back({0, 0, 0, 0, {0, 0, 0, a}});
+            for (int k = 0; k < 6; ++k) fade.vertices.push_back({0, 0, 0, 0, 0, {0, 0, 0, a}});
             draw_ui_batches({fade});
         }
     }
@@ -1480,16 +1486,16 @@ public:
                 gl::UniformMatrix4fv(ui_shader_.uniform("uMvpMatrix"), 1, gl::FALSE_, identity.m);
                 const UiTexture* tex = b.texture.empty() ? nullptr : ui_texture(b.texture);
                 const float* col = b.vertices[0].color;
-                const ui::UiVertex tri[3] = {{-1, -1, 0, 0, {col[0], col[1], col[2], col[3]}},
-                                             {3, -1, 0, 0, {col[0], col[1], col[2], col[3]}},
-                                             {-1, 3, 0, 0, {col[0], col[1], col[2], col[3]}}};
+                const ui::UiVertex tri[3] = {{-1, -1, 0, 0, 0, {col[0], col[1], col[2], col[3]}},
+                                             {3, -1, 0, 0, 0, {col[0], col[1], col[2], col[3]}},
+                                             {-1, 3, 0, 0, 0, {col[0], col[1], col[2], col[3]}}};
                 const ui::UiVertex* verts = tex ? b.vertices.data() : tri;
                 const auto count = tex ? b.vertices.size() : size_t{3};
                 const float mode[4] = {tex ? 1.0f : 0.0f, 0, 0, 0};
                 gl::Uniform4fv(ui_shader_.uniform("uMode"), 1, mode);
                 if (tex) gl::BindTexture(gl::TEXTURE_2D, tex->tex);
                 gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(count * sizeof(ui::UiVertex)), verts, gl::STREAM_DRAW);
-                gl::VertexAttribPointer(p, 2, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, x)));
+                gl::VertexAttribPointer(p, 3, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, x)));
                 gl::VertexAttribPointer(t, 2, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, u)));
                 gl::VertexAttribPointer(c, 4, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, color)));
                 gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(count));
@@ -1517,7 +1523,7 @@ public:
             }
             gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(b.vertices.size() * sizeof(ui::UiVertex)),
                            b.vertices.data(), gl::STREAM_DRAW);
-            gl::VertexAttribPointer(p, 2, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, x)));
+            gl::VertexAttribPointer(p, 3, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, x)));
             gl::VertexAttribPointer(t, 2, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, u)));
             gl::VertexAttribPointer(c, 4, gl::FLOAT, gl::FALSE_, stride, reinterpret_cast<const void*>(offsetof(ui::UiVertex, color)));
             gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(b.vertices.size()));

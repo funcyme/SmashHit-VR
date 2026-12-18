@@ -261,6 +261,51 @@ end
     check(near(mid0, 1024.0f + (-0.4f) * 1300.0f) && near(mid1, 1024.0f + (-0.2f) * 1300.0f) &&
               near(mid1 - mid0, 0.2f * 1300.0f),
           "flat_menu: carousel cards sit on equal steps");
+
+    // The same carousel without flat_menu (the VR menu): cards stay at their sin(angle) arc positions,
+    // so the steps compress towards the sides, and each card narrows by its turn's cosine.
+    Harness v;
+    v.files["ui/main.lua"] = carousel;
+    v.start("ui/main.lua");
+    const std::vector<UiBatch>& vb = v.frame(at(0, 0));
+    check(!vb.empty() && vb[0].vertices.size() >= 12, "VR carousel draws two cards");
+    const float vmid0 = 0.5f * (vb[0].vertices[0].x + vb[0].vertices[1].x);
+    const float vmid1 = 0.5f * (vb[0].vertices[6].x + vb[0].vertices[7].x);
+    check(near(vmid0, 1024.0f + std::sin(-0.4f) * 1300.0f) && near(vmid1, 1024.0f + std::sin(-0.2f) * 1300.0f) &&
+              near(vb[0].vertices[1].x - vb[0].vertices[0].x, 200.0f * std::cos(0.4f)),
+          "VR menu: carousel cards keep arc spacing and foreshorten");
+    // True depth: card a (left of centre, ang -0.4, mgSetZ((1-cos)*2000, 0.4)) sits bz toward the viewer, its
+    // outer edge closer to the viewer than its inner edge (the cylinder wraps around the eye).
+    const float bz = (1.0f - std::cos(0.4f)) * 2000.0f;
+    check(near(vb[0].vertices[0].z, bz + 100.0f * std::sin(0.4f)) && near(vb[0].vertices[1].z, bz - 100.0f * std::sin(0.4f)),
+          "VR menu: mgSetZ depth and turn put the card on the cylinder in 3D");
+    // The centre card of the same carousel (ang 0 would draw at z 0); card a's centre depth is bz.
+    check(near(0.5f * (vb[0].vertices[0].z + vb[0].vertices[1].z), bz), "VR menu: card centre depth is bz");
+}
+
+void test_depth_picking() {
+    // A UI box lifted straight toward the viewer by mgSetZ(500, 0): its vertices keep their GUI x/y at z = 500,
+    // and picking projects the rect onto the z = 0 plane from the eye (1024, 768, 2500), so the rect the eye
+    // sees is 2500 / (2500 - 500) = 1.25x about that centre: [900,1100] x [450,550] becomes
+    // [869,1119] x [370.5,495.5] on the plane. A pointer there (outside the raw rect) must hover.
+    Harness h;
+    h.files["ui/box.xml"] = "<ui texture=\"t.png\"><rect id=\"a\" coords=\"0 0 200 100\" cmd=\"hit\"/></ui>";
+    h.files["ui/main.lua"] = R"(
+function init()
+  u = mgCreateUi("box.xml")
+  mgSetPos(u, 900, 450)
+end
+function draw()
+  mgSetZ(500, 0)
+  mgDraw(u)
+end
+)";
+    h.start("ui/main.lua");
+    const std::vector<UiBatch>& b = h.frame(at(880, 400));
+    check(!b.empty() && near(b[0].vertices[0].z, 500.0f) && near(b[0].vertices[0].x, 900.0f) &&
+              near(b[0].vertices[0].y, 450.0f),
+          "depth: mgSetZ(500, 0) carries z to the vertices, x/y unchanged");
+    check(h.gui.hover != nullptr, "depth picking: rect is picked where the eye sees it projected");
 }
 
 void test_fullscreen_color() {
@@ -300,6 +345,7 @@ int main() {
     test_picking();
     test_drag();
     test_menu_turn();
+    test_depth_picking();
     test_fullscreen_color();
     if (g_failures) std::printf("%d FAILED\n", g_failures);
     return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;

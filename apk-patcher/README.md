@@ -2,7 +2,7 @@
 
 Patches the official Gear VR build of Smash Hit with missing assets from the Android build.
 
-- Suggested version of Smash Hit Android .apk build: `1.3.4`
+- Suggested version of Smash Hit Android .apk: `1.3.4` (base for VR version) or `1.4.3`
 
 ## Usage
 

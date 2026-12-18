@@ -321,8 +321,8 @@ const BitmapFont* UiScript::font(const std::string& name, bool numbers) {
     return raw;
 }
 
-// Visual::getTransform: translate (position, mgSetZ depth), turn about Y by the mgSetZ angle, rotate, scale, move by
-// -origin. The turn narrows x by its cosine, except on a flat screen (flat_menu), where cards face forward.
+// The canvas stack's 2D form of Visual::getTransform (canvases have no depth or turn, Canvas::getTransform), used
+// for the stack product and canvas drags. Drawn visuals go through point3, which keeps the depth.
 UiScript::Affine UiScript::local_transform(const Visual& v) const {
     const float a = v.rot.value(0), co = std::cos(a), si = std::sin(a);
     const float sx = v.scale.value(0), sy = v.scale.value(1);
@@ -338,8 +338,30 @@ UiScript::Affine UiScript::local_transform(const Visual& v) const {
     return m;
 }
 
-void UiScript::box_corners(const Affine& m, float x0, float y0, float x1, float y1, float out[4][2]) const {
-    m.apply(x0, y0, out[0]), m.apply(x1, y0, out[1]), m.apply(x1, y1, out[2]), m.apply(x0, y1, out[3]);
+// Visual::getTransform: translate(pos, mgSetZ depth) * turn about Y by the mgSetZ angle * rotate * scale * -origin,
+// then the canvas stack. GUI space is x right, y down, z toward the viewer, so the turn (Ry) maps the in-plane
+// vector (qx, qy, 0) to (cos(angle) qx, qy, -sin(angle) qx): the right edge of a card on the right of the VR
+// carousel (angle -ang) moves toward the viewer. On a flat screen the depth and turn are dropped instead and the
+// carousel's X is unwrapped to arc length. Canvases never reach here (their transform is in the stack, z-free).
+void UiScript::point3(const Visual& v, float px, float py, float out[3]) const {
+    const float a = v.rot.value(0), co = std::cos(a), si = std::sin(a);
+    const float sx = v.scale.value(0), sy = v.scale.value(1);
+    const float lx = px - v.origin[0], ly = py - v.origin[1];
+    const float qx = co * sx * lx - si * sy * ly, qy = si * sx * lx + co * sy * ly;
+    float x = v.pos.value(0) + qx, y = v.pos.value(1) + qy, z = 0.0f;
+    if (v.kind != Kind::kCanvas && !env_.flat_menu) {
+        const float ca = std::cos(depth_angle_), sa = std::sin(depth_angle_);
+        x = v.pos.value(0) + ca * qx, z = depth_ - sa * qx;
+    } else if (env_.flat_menu && depth_ != 0.0f && depth_angle_ != 0.0f) {
+        x += 1300.0f * (-depth_angle_ - std::sin(-depth_angle_));
+    }
+    float s[2];
+    stack_.apply(x, y, s);  // canvases rotate/scale in the plane only: z passes through
+    out[0] = s[0], out[1] = s[1], out[2] = z;
+}
+
+void UiScript::box_corners3(const Visual& v, float x0, float y0, float x1, float y1, float out[4][3]) const {
+    point3(v, x0, y0, out[0]), point3(v, x1, y0, out[1]), point3(v, x1, y1, out[2]), point3(v, x0, y1, out[3]);
 }
 
 // Visual::getColor: the visual's colour and alpha times the canvas stack's.
@@ -348,14 +370,15 @@ void UiScript::stack_color(const Visual& v, float out[4]) const {
     out[2] = v.color.value(2) * stack_color_[2], out[3] = v.alpha.value(0) * stack_color_[3];
 }
 
-void UiScript::emit(const std::string& texture, bool is_font, const float corners[4][2], const float uv[4][2],
+void UiScript::emit(const std::string& texture, bool is_font, const float corners[4][3], const float uv[4][2],
                     const float color[4]) {
     if (batches_.empty() || batches_.back().texture != texture || batches_.back().font != is_font ||
         batches_.back().clip != clip_ || batches_.back().menu_mesh || batches_.back().fullscreen)
         batches_.push_back({texture, is_font, clip_, {}});
     auto& out = batches_.back().vertices;
     for (int k : {0, 1, 2, 0, 2, 3})
-        out.push_back({corners[k][0], corners[k][1], uv[k][0], uv[k][1], {color[0], color[1], color[2], color[3]}});
+        out.push_back({corners[k][0], corners[k][1], corners[k][2], uv[k][0], uv[k][1],
+                       {color[0], color[1], color[2], color[3]}});
 }
 
 void UiScript::draw_visual(Visual& v) {
@@ -365,27 +388,26 @@ void UiScript::draw_visual(Visual& v) {
     if (!(color[3] > 0.0f)) return;
     const float sx = v.scale.value(0), sy = v.scale.value(1);
     if (sx * sx + sy * sy == 0.0f) return;
-    const Affine m = stack_ * local_transform(v);
     if (v.kind == Kind::kText) {
         if (!v.font) return;
         float total = 0;
         const std::vector<Glyph> glyphs = v.font->layout(v.text, &total);
         const float h = v.font->cell_height();
         for (const Glyph& g : glyphs) {
-            float c[4][2];
-            box_corners(m, g.x0, 0.0f, g.x1, h, c);
+            float c[4][3];
+            box_corners3(v, g.x0, 0.0f, g.x1, h, c);
             const float uv[4][2] = {{g.u0, g.v0}, {g.u1, g.v0}, {g.u1, g.v1}, {g.u0, g.v1}};
             emit("fonts/" + v.font_name + ".png", true, c, uv, color);
         }
         return;
     }
     if (v.kind == Kind::kUi) {
-        draw_ui(v, m, color);
+        draw_ui(v, color);
         return;
     }
     if (v.texture.empty()) return;
-    float c[4][2];
-    box_corners(m, 0.0f, 0.0f, v.width(), v.height(), c);
+    float c[4][3];
+    box_corners3(v, 0.0f, 0.0f, v.width(), v.height(), c);
     const float uv[4][2] = {{v.crop[0], v.crop[1]}, {v.crop[2], v.crop[1]}, {v.crop[2], v.crop[3]}, {v.crop[0], v.crop[3]}};
     emit(v.texture, false, c, uv, color);
 }
@@ -393,7 +415,7 @@ void UiScript::draw_visual(Visual& v) {
 // GuiBox::render: the region of the texture, then per selection rect the pick test against the pointer, the highlight
 // (the hovered rect, or a radio group's selected one) and the select on a press. A press that picks nothing while the
 // box takes input selects its <outside> command.
-void UiScript::draw_ui(Visual& v, const Affine& m, const float color[4]) {
+void UiScript::draw_ui(Visual& v, const float color[4]) {
     if (v.texture.empty() || v.tex_w <= 0 || v.tex_h <= 0) return;
     const float tw = static_cast<float>(v.tex_w), th = static_cast<float>(v.tex_h);
     // A crop shows that part of the group at the group's position, its rects moving with it (ours: the only cropped
@@ -402,8 +424,8 @@ void UiScript::draw_ui(Visual& v, const Affine& m, const float color[4]) {
     const float rx0 = cropped ? v.crop[0] * tw : v.region[0], ry0 = cropped ? v.crop[1] * th : v.region[1];
     const float rx1 = cropped ? v.crop[2] * tw : v.region[2], ry1 = cropped ? v.crop[3] * th : v.region[3];
     const float rw = rx1 - rx0, rh = ry1 - ry0;
-    float c[4][2];
-    box_corners(m, 0.0f, 0.0f, rw, rh, c);
+    float c[4][3];
+    box_corners3(v, 0.0f, 0.0f, rw, rh, c);
     const float u0 = rx0 / tw, v0 = ry0 / th, u1 = rx1 / tw, v1 = ry1 / th;
     const float uv[4][2] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
     emit(v.texture, false, c, uv, color);
@@ -414,9 +436,18 @@ void UiScript::draw_ui(Visual& v, const Affine& m, const float color[4]) {
     for (size_t i = 0; i < v.rects.size(); ++i) {
         Rect& r = v.rects[i];
         if (!r.enabled) continue;
-        float p0[2], p1[2];
-        m.apply(r.x0 - rx0, r.y0 - ry0, p0);
-        m.apply(r.x1 - rx0, r.y1 - ry0, p1);
+        // The rect's corners projected onto the z = 0 plane from the eye (the pointer is where the hand's or
+        // head's ray meets that plane, so this is where the rect is seen); a flat rect (z = 0) projects to itself.
+        float rc[4][3];
+        box_corners3(v, r.x0 - rx0, r.y0 - ry0, r.x1 - rx0, r.y1 - ry0, rc);
+        float p0[2] = {1e30f, 1e30f}, p1[2] = {-1e30f, -1e30f};
+        for (const float* p : rc) {
+            const float denom = env_.eye_z - p[2];
+            const float s = denom != 0.0f ? env_.eye_z / denom : 1.0f;
+            const float ex = env_.eye_x + s * (p[0] - env_.eye_x), ey = env_.eye_y + s * (p[1] - env_.eye_y);
+            p0[0] = std::min(p0[0], ex), p0[1] = std::min(p0[1], ey);
+            p1[0] = std::max(p1[0], ex), p1[1] = std::max(p1[1], ey);
+        }
         const bool hit = p0[0] - kPickMargin <= pointer_.x && pointer_.x <= p1[0] + kPickMargin &&
                          p0[1] - kPickMargin <= pointer_.y && pointer_.y <= p1[1] + kPickMargin;
         bool highlight = r.radio && !v.selected_texture.empty();
@@ -431,8 +462,8 @@ void UiScript::draw_ui(Visual& v, const Affine& m, const float color[4]) {
             if (gui_.hover == &r) highlight = true;
         }
         if (highlight && !v.selected_texture.empty()) {
-            float hc[4][2];
-            box_corners(m, r.x0 - rx0, r.y0 - ry0, r.x1 - rx0, r.y1 - ry0, hc);
+            float hc[4][3];
+            box_corners3(v, r.x0 - rx0, r.y0 - ry0, r.x1 - rx0, r.y1 - ry0, hc);
             const float grey[4] = {0.5f, 0.5f, 0.5f, 1.0f};
             if (v.overlay) {
                 const float full[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
@@ -462,14 +493,13 @@ void UiScript::draw_pie(const Visual& v, float fraction) {
     float color[4];
     stack_color(v, color);
     if (!(color[3] > 0.0f) || v.texture.empty() || !(fraction > 0.0f)) return;
-    float box[4][2];
-    box_corners(stack_ * local_transform(v), 0.0f, 0.0f, v.width(), v.height(), box);
+    float box[4][3];
+    box_corners3(v, 0.0f, 0.0f, v.width(), v.height(), box);
     // Gfx::drawPie: a fan in the unit square around (0.5, 0.5), up to 30 segments; uv follows position. The start
     // angle and direction are unverified (12 o'clock, clockwise here).
     const int segments = fraction < 1.0f ? static_cast<int>(fraction * 29.0f) + 1 : 30;
-    auto at = [&](float s, float t, float out[2]) {
-        out[0] = box[0][0] + (box[1][0] - box[0][0]) * s + (box[3][0] - box[0][0]) * t;
-        out[1] = box[0][1] + (box[1][1] - box[0][1]) * s + (box[3][1] - box[0][1]) * t;
+    auto at = [&](float s, float t, float out[3]) {
+        for (int k = 0; k < 3; ++k) out[k] = box[0][k] + (box[1][k] - box[0][k]) * s + (box[3][k] - box[0][k]) * t;
     };
     auto tex = [&](float s, float t, float out[2]) {
         out[0] = v.crop[0] + (v.crop[2] - v.crop[0]) * s, out[1] = v.crop[1] + (v.crop[3] - v.crop[1]) * t;
@@ -486,9 +516,9 @@ void UiScript::draw_pie(const Visual& v, float fraction) {
                                 {0.5f + 0.5f * std::cos(a0), 0.5f + 0.5f * std::sin(a0)},
                                 {0.5f + 0.5f * std::cos(a1), 0.5f + 0.5f * std::sin(a1)}};
         for (const auto& p : st) {
-            float pos[2], uv[2];
+            float pos[3], uv[2];
             at(p[0], p[1], pos), tex(p[0], p[1], uv);
-            out.push_back({pos[0], pos[1], uv[0], uv[1], {color[0], color[1], color[2], color[3]}});
+            out.push_back({pos[0], pos[1], pos[2], uv[0], uv[1], {color[0], color[1], color[2], color[3]}});
         }
     }
 }
@@ -748,7 +778,7 @@ void UiScript::register_bindings() {
         // A head-locked batch (identity matrix), not a quad on the GUI plane.
         UiBatch b;
         b.fullscreen = true;
-        for (int k = 0; k < 6; ++k) b.vertices.push_back({0, 0, 0, 0, {color[0], color[1], color[2], color[3]}});
+        for (int k = 0; k < 6; ++k) b.vertices.push_back({0, 0, 0, 0, 0, {color[0], color[1], color[2], color[3]}});
         batches_.push_back(std::move(b));
     });
     reg("mgCreateSound", [this](const ScriptArgs& a, ScriptRet& r) {
