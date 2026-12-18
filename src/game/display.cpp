@@ -50,7 +50,7 @@ void Display::update(const DisplayInput& in) {
         ease_table_ready_ = true;
     }
     fov = eased_fov();
-    fov_target = wide_fov ? 90.0f : 60.0f;
+    fov_target = in.pov > 0.0f ? in.pov : (wide_fov ? 90.0f : 60.0f);
     fov_ease = 0, fov_duration = 0.0f, fov_elapsed = 0.0f;
     rotation = in.game_state == 3 ? phys::qi_mul(in.level_roll, in.camera_rotation) : in.camera_rotation;
     // This eye's half of the 6.5 cm eye distance, along the view's x axis.

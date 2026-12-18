@@ -2,6 +2,10 @@
 //
 //   sh_play <game.apk> [options]
 //     --room N           skip the menu and start at campaign room N (without it: the game's menu)
+//     --checkpoint N     like --room, but start at campaign checkpoint N: its first room, with the balls and
+//                        streak saved for it (25 and 0 when that checkpoint was never reached); --balls overrides
+//                        the balls. With both given, the checkpoint wins.
+//     --pov N            flat window only: the horizontal field of view in degrees (default 90)
 //     --mode M           player mode (default 1)
 //     --balls B          starting balls (default 25)
 //     --frames N         run N frames, then exit (with --screenshot: the last frame is saved)
@@ -26,7 +30,10 @@
 //                        (the Steam library artwork is made from these and --screenshot frames)
 //
 // Controls: left click throws a ball at the pointer (and clicks the menus), F fast forward, S pause, Esc the game's
-//           "back" (pause menu in a level, closing menus; at the top of the menu it quits). With --room: after a
+//           "back" (pause menu in a level, closing menus; at the top of the menu it quits). In the flat window G
+//           switches between pointer aiming (the default) and mouse-look aiming: the mouse turns the camera with
+//           the cursor locked and hidden in the window, a reticle at the screen's centre aims the balls (as head
+//           aiming in VR), and switching back recentres the camera. With --room/--checkpoint: after a
 //           game over a click restarts, R restarts from the current level's first room.
 //
 // The game logic is the port's game::Level (checked against the original frame by frame). Rendering is a first
@@ -117,9 +124,10 @@ void main(void)
 
 struct Options {
     fs::path apk;
-    int room = 0, mode = 1, balls = 25, frames = 0, autofire = 0;
-    bool mode_given = false;
-    bool room_given = false, mute = false, realtime = false, vr = false, gaze = false;
+    int room = 0, checkpoint = 0, mode = 1, balls = 25, frames = 0, autofire = 0;
+    float pov = 0.0f;  // --pov: horizontal field of view in degrees (0 = the game's 90)
+    bool mode_given = false, balls_given = false;
+    bool room_given = false, checkpoint_given = false, mute = false, realtime = false, vr = false, gaze = false;
     int width = 1280, height = 720;  // --size
     bool no_hud = false;             // --no-hud
     fs::path export_art;             // --export-art DIR
@@ -159,11 +167,21 @@ bool parse_args(int argc, char** argv, Options& o) {
         if (a == "--room") {
             if (!next_int(o.room)) return false;
             o.room_given = true;
+        } else if (a == "--checkpoint") {
+            if (!next_int(o.checkpoint)) return false;
+            o.checkpoint_given = true;
+        } else if (a == "--pov") {
+            if (i + 1 >= argc) return false;
+            char* end = nullptr;
+            const float v = std::strtof(argv[++i], &end);
+            if (end == argv[i] || *end != '\0' || !(v > 1.0f && v < 179.0f)) return false;
+            o.pov = v;
         } else if (a == "--mode") {
             if (!next_int(o.mode)) return false;
             o.mode_given = true;
         } else if (a == "--balls") {
             if (!next_int(o.balls)) return false;
+            o.balls_given = true;
         } else if (a == "--frames") {
             if (!next_int(o.frames)) return false;
         } else if (a == "--autofire") {
@@ -457,6 +475,7 @@ public:
         ctx_.world = &world_, ctx_.level = &level_script_, ctx_.rng = &rng_, ctx_.read_asset = read;
         ctx_.templates = &templates_, ctx_.scoring = &scoring_;
         scoring_.balls = opt.balls, scoring_.player_mode = opt.mode;
+        pov_ = opt.pov;
         level_script_.on_clear = [this](script::ObstacleState& s, const void* o) { scoring_.clear(s, o, level_script_); };
         io_.state = 3, io_.menu_fade = 0, io_.high_score = 1;
         effects_.banks.load([&pack](const std::string& p) { return pack.contains(p); });
@@ -476,9 +495,31 @@ public:
         effects_.scoring = &scoring_;
         scoring_.records = &records_;
         level_->room_index = std::clamp(opt.room, 0, static_cast<int>(campaign.rooms.size()) - 1);
+        // --checkpoint N: like --room, but at the first room of checkpoint (level) N; the balls and streak saved
+        // for it are applied below, once the records are loaded. Out-of-range requests clamp to the nearest
+        // level that has rooms, and a level with no rooms in this mode falls to the next level (or the last).
+        if (opt.checkpoint_given) {
+            const std::vector<game::RoomDef>& rooms = campaign.rooms;
+            auto level_start = [&rooms](int lvl) {
+                for (size_t k = 0; k < rooms.size(); ++k)
+                    if (rooms[k].level == lvl) return static_cast<int>(k);
+                return -1;
+            };
+            const int last_level = rooms.back().level;
+            int cp = std::clamp(opt.checkpoint, 0, last_level);
+            int index = level_start(cp);
+            if (index < 0) {
+                for (size_t k = 0; k < rooms.size() && index < 0; ++k)
+                    if (rooms[k].level > cp) index = static_cast<int>(k);
+                if (index < 0) index = level_start(last_level);
+            }
+            level_->room_index = index;
+            level_name_ = std::to_string(rooms[static_cast<size_t>(index)].level);
+        }
         level_->reset();
-        // Without --room the game starts in its menu (state 1) with no level loaded; with it, straight in the level.
-        direct_ = opt.room_given;
+        // Without --room/--checkpoint the game starts in its menu (state 1) with no level loaded; with either,
+        // straight in the level.
+        direct_ = opt.room_given || opt.checkpoint_given;
         state_ = requested_ = direct_ ? 3 : 1;
         level_loaded_ = direct_;
         io_.state = state_;
@@ -486,7 +527,7 @@ public:
         io_.properties["premium"] = "1";  // the Gear VR build is the full game (assumed)
         io_.properties["deploy"] = "1";
         io_.properties["platform"] = "android";
-        io_.properties["level"] = "0";
+        io_.properties["level"] = level_name_;
         io_.properties["paused"] = "0";
         // Unattended runs (--frames) leave the player's records alone and always start from a fresh install.
         if (opt.frames == 0) records_path_ = records_file();
@@ -499,7 +540,22 @@ public:
         // The menu starts in the saved mode unless --mode is given (--room runs keep --mode's default, 1).
         if (opt.mode_given) records_.current_mode = std::clamp(opt.mode, 0, 3);
         scoring_.player_mode = direct_ ? std::clamp(opt.mode, 0, 3) : records_.current_mode;
-        if (direct_)
+        // A --checkpoint start takes the balls and streak saved for that checkpoint (Player::loadCheckpoint, as
+        // start_level does) unless --balls was given; a checkpoint that was never reached saved 0 balls, and an
+        // unattended run keeps no records at all, so both keep the --balls default instead of starting empty.
+        start_balls_ = scoring_.balls, start_streak_ = scoring_.streak;
+        if (direct_ && opt.checkpoint_given && !opt.balls_given) {
+            int saved_balls = 0, saved_streak = 0;
+            records_.load_checkpoint(scoring_.player_mode, campaign.rooms[static_cast<size_t>(level_->room_index)].level,
+                                     saved_balls, saved_streak);
+            if (saved_balls > 0) scoring_.balls = saved_balls, scoring_.streak = saved_streak;
+            start_balls_ = scoring_.balls, start_streak_ = scoring_.streak;
+        }
+        if (direct_ && opt.checkpoint_given)
+            std::printf("campaign: %zu rooms; starting at checkpoint %s, room %d (%s), %d balls\n", campaign.rooms.size(),
+                        level_name_.c_str(), level_->room_index,
+                        campaign.rooms[static_cast<size_t>(level_->room_index)].type.c_str(), scoring_.balls);
+        else if (direct_)
             std::printf("campaign: %zu rooms; starting at %d (%s)\n", campaign.rooms.size(), level_->room_index,
                         campaign.rooms[static_cast<size_t>(level_->room_index)].type.c_str());
         else
@@ -853,6 +909,28 @@ public:
     void next_aim() {
         set_aim(records_.aim == Aim::kHand ? Aim::kHead : records_.aim == Aim::kHead ? Aim::kGearVr : Aim::kHand);
     }
+    // Ours, flat window only: mouse-look aiming, G's other desktop mode besides the pointer (the default, never
+    // on at startup). The mouse turns the camera (the cursor is locked and hidden by the loop, which also reads
+    // the relative motion), a reticle at the screen's centre aims the balls as head aiming does in VR, and every
+    // switch recentres the camera, so leaving this mode faces forward again.
+    bool mouse_look() const { return mouse_look_; }
+    void toggle_mouse_look() {
+        if (vr_) return;  // the headset aims with the head or the hand, never the mouse
+        mouse_look_ = !mouse_look_;
+        mouse_yaw_ = mouse_pitch_ = 0.0f;  // recentred on the switch, either way
+        io_.camera_rotation = mouse_look_quat();
+    }
+    void mouse_look_motion(float dx, float dy) {  // relative mouse motion, in pixels
+        if (!mouse_look_ || vr_) return;
+        constexpr float kSens = 0.0022f;      // radians per pixel
+        constexpr float kMaxPitch = 1.553f;   // just short of straight up/down
+        mouse_yaw_ -= dx * kSens;
+        mouse_pitch_ = std::clamp(mouse_pitch_ - dy * kSens, -kMaxPitch, kMaxPitch);
+        io_.camera_rotation = mouse_look_quat();
+    }
+    phys::Quat mouse_look_quat() const {  // yaw about Y, then pitch about X (qi_mul applies its right operand first)
+        return phys::normalized(phys::qi_mul(phys::axis_angle({0, 1, 0}, mouse_yaw_), phys::axis_angle({1, 0, 0}, mouse_pitch_)));
+    }
     float take_rumble() {
         const float r = rumble_;
         rumble_ = 0.0f;
@@ -964,6 +1042,7 @@ public:
         touch_held_ = firing;
         io_.aim_override.reset();
         if (firing && vr_) io_.aim_override = phys::qi_mul(level_->camera_roll, vr_aim_);
+        else if (firing && mouse_look_) io_.aim_override = phys::qi_mul(level_->camera_roll, io_.camera_rotation);
         else if (firing && width_ > 0)
             io_.aim_override = aim_towards(throw_ball ? display_.pixel_to_world_dir(px, py) : display_.pixel_to_world_dir(pointer_.x, pointer_.y));
         io_.properties["frame"] = std::to_string(frame_);
@@ -1070,7 +1149,7 @@ public:
         laser_verts_.clear();
         if (level_loaded_) game::laser_sprites(rng_, level_->lasers, level_->camera, laser_verts_);
         game::DisplayInput d;
-        d.game_state = io_.state, d.camera_rotation = io_.camera_rotation, d.eye = 0;
+        d.game_state = io_.state, d.camera_rotation = io_.camera_rotation, d.eye = 0, d.pov = pov_;
         d.level_camera = level_->camera, d.level_roll = level_->camera_roll, d.level_time = level_->sim_time;
         d.dt = io_.dt;
         if (!stopped) display_.update(d);
@@ -1081,15 +1160,17 @@ public:
     bool game_over() const { return level_->game_over; }
     bool direct() const { return direct_; }
 
-    // With --room: after a game over, back to the first room of the current level with fresh balls.
+    // With --room/--checkpoint: after a game over, back to the first room of the current level with the balls
+    // (and, for a checkpoint, the streak) the run started with.
     void restart(int balls) {
         const std::vector<game::RoomDef>& rooms = level_->rooms;
         int i = level_->room_index;
         while (i > 0 && rooms[static_cast<size_t>(i - 1)].level == rooms[static_cast<size_t>(level_->room_index)].level) --i;
         level_->room_index = i;
-        scoring_.balls = balls, scoring_.streak = 0;
+        scoring_.balls = balls, scoring_.streak = start_streak_;
         level_->reset();
     }
+    int start_balls() const { return start_balls_; }
 
     std::string status() const {
         char buf[200];
@@ -1382,9 +1463,9 @@ public:
         draw_ui_batches(ui_menu_);
         if (!no_hud_) draw_ui_batches(ui_hud_);
         // (With head aiming and no reticle, as the Gear VR played, it is hidden only while a level runs unpaused: the
-        // menus and the pause menu keep it.)
+        // menus and the pause menu keep it. The flat window's mouse-look aiming keeps it at the centre instead.)
         const bool playing = state_ == 3 && requested_ == 3 && level_loaded_ && pause_blend_ == 0.0f;
-        if (vr_ && !(records_.aim == Aim::kGearVr && playing)) {
+        if ((vr_ && !(records_.aim == Aim::kGearVr && playing)) || mouse_look_) {
             // The red scope reticle (reticle.hpp), made once and kept with the UI textures under a name the game's
             // assets can't have. About 1.5 degrees across; a little smaller while the trigger is held.
             static const std::string kReticle = "#reticle";
@@ -1405,7 +1486,14 @@ public:
                     reticle.vertices.push_back({c[0], c[1], 0, c[2], c[3], {1, 1, 1, 1}});
                 draw_ui_batches({reticle});
             };
-            if (records_.aim != Aim::kHand) {
+            if (!vr_) {
+                // Mouse-look aiming: the camera turns with the mouse, so the reticle sits at the middle of the
+                // view (the Display's own tangents, so it stays round at any --pov and aspect).
+                float tan_h = std::tan(display_.fov * 3.1415927f / 360.0f);
+                if (!(tan_h > 0.01f)) tan_h = 1.0f;
+                const float tan_v = view_.w > 0 && view_.h > 0 ? tan_h * static_cast<float>(view_.h) / static_cast<float>(view_.w) : tan_h;
+                draw_locked(play::reticle_placement({0, 0, -1}, tan_h, tan_h, tan_v, tan_v, tan_radius));
+            } else if (records_.aim != Aim::kHand) {
                 // Head aiming: where the head looks, i.e. the middle of the view.
                 if (aim_pose_valid_)
                     draw_locked(play::reticle_placement({0, 0, -1}, view_.tan_left, view_.tan_right, view_.tan_up, view_.tan_down,
@@ -1891,6 +1979,10 @@ private:
     bool vr_ = false;            // --vr: the headset gives the head, the aim and the GUI pointer
     bool aim_pose_valid_ = false;  // the last vr_input's aim pose (hand or head) was tracked
     phys::Quat vr_aim_{0, 0, 0, 1};  // the aiming hand's orientation (LOCAL space)
+    float pov_ = 0.0f;           // --pov (0 = the game's own field of view)
+    bool mouse_look_ = false;    // flat window: G's mouse-look aiming (off unless switched to; never in VR)
+    float mouse_yaw_ = 0.0f, mouse_pitch_ = 0.0f;  // the mouse-look camera's angles, radians
+    int start_balls_ = 25, start_streak_ = 0;      // a direct (--room/--checkpoint) run's starting balls and streak
     bool recenter_requested_ = true;  // XrRig::recenter once at startup, on the first valid head pose
 
     ShaderProgram room_, clear_, sprite_, basic_, basic_glass_, bodytex_, glass_, glass_tex_, metal_, shadow_, ball_, body_depth_, body_refl_, sprite_refl_,
@@ -2041,7 +2133,7 @@ int run(const Options& opt) {
         game.set_no_hud(opt.no_hud);
         int hand = 1;  // the hand that aims: the one that last pulled its trigger (right to start)
         // A press waits for the next game step: the headset's frames come faster than the 60 Hz steps.
-        bool running = true, clicked = false, pause = false, xr_throw = false;
+        bool running = true, clicked = false, pause = false, xr_throw = false, look_warp_pending = false;
         float mx = 0, my = 0;
         Uint64 last = SDL_GetTicksNS();
         double accumulator = 0;
@@ -2052,14 +2144,31 @@ int run(const Options& opt) {
                 if (e.type == SDL_EVENT_QUIT) running = false;
                 if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                     if (e.key.key == SDLK_ESCAPE) game.back();
-                    if (e.key.key == SDLK_G && xr) game.next_aim();
+                    if (e.key.key == SDLK_G) {
+                        if (xr) {
+                            game.next_aim();
+                        } else {  // flat window: pointer aiming <-> mouse-look (the cursor locks while it is on)
+                            game.toggle_mouse_look();
+                            SDL_SetWindowRelativeMouseMode(window, game.mouse_look());
+                            look_warp_pending = game.mouse_look();  // the lock warps the cursor to the centre: drop that motion
+                        }
+                    }
                     if (e.key.key == SDLK_S) pause = true;
-                    if (e.key.key == SDLK_R && game.direct()) game.restart(opt.balls);
+                    if (e.key.key == SDLK_R && game.direct()) game.restart(game.start_balls());
                     if (e.key.key == SDLK_C && xr) xr->recenter();
+                }
+                if (e.type == SDL_EVENT_MOUSE_MOTION && game.mouse_look() && !look_warp_pending)
+                    game.mouse_look_motion(e.motion.xrel, e.motion.yrel);
+                else if (e.type == SDL_EVENT_MOUSE_MOTION)
+                    look_warp_pending = false;
+                if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && game.mouse_look()) {
+                    // Alt-tabbing out would strand the locked cursor; switch back (recentring) and free it.
+                    game.toggle_mouse_look();
+                    SDL_SetWindowRelativeMouseMode(window, false);
                 }
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
                     if (game.direct() && game.game_over()) {
-                        game.restart(opt.balls);
+                        game.restart(game.start_balls());
                         continue;
                     }
                     clicked = true;
@@ -2109,7 +2218,9 @@ int run(const Options& opt) {
                 float cx = 0, cy = 0;
                 const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&cx, &cy);
                 held = (buttons & SDL_BUTTON_LMASK) != 0;
-                game.set_pointer(cx * sx, cy * sy, held);
+                // Mouse-look aims and picks at the centre, where its reticle sits; the pointer is parked there.
+                if (game.mouse_look()) game.set_pointer(w * 0.5f, h * 0.5f, held);
+                else game.set_pointer(cx * sx, cy * sy, held);
                 for (const Options::Click& c : opt.clicks)
                     if (frames >= c.frame - 2 && frames <= c.frame + 1) game.set_pointer(c.x, c.y, frames == c.frame);
             }
@@ -2127,6 +2238,7 @@ int run(const Options& opt) {
                 bool shoot = clicked || xr_throw;
                 xr_throw = false;
                 float px = mx * sx, py = my * sy;
+                if (game.mouse_look()) px = w * 0.5f, py = h * 0.5f;  // the throw goes where the reticle sits
                 if (opt.autofire > 0 && frames % opt.autofire == 0) shoot = true, px = w * 0.5f, py = h * 0.5f;
                 for (const Options::Click& c : opt.clicks)
                     if (frames == c.frame) shoot = true, px = c.x, py = c.y;  // as a mouse click: it also throws
@@ -2207,6 +2319,9 @@ void print_usage(const char* prog, FILE* out) {
     std::fprintf(out,
                  "usage: %s <game.apk> [options]\n"
                  "  --room N        skip the menu and start at campaign room N\n"
+                 "  --checkpoint N  skip the menu and start at campaign checkpoint N (its first room, with its\n"
+                 "                  saved balls/streak; --balls overrides the balls; wins over --room)\n"
+                 "  --pov N         flat window only: horizontal field of view in degrees (default 90)\n"
                  "  --mode M        player mode (default 1)\n"
                  "  --balls B       starting balls (default 25)\n"
                  "  --frames N      run N frames, then exit (with --screenshot: the last frame is saved)\n"

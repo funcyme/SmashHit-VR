@@ -18,6 +18,8 @@ struct DisplayInput {
     phys::Quat level_roll;            // Level +0xf8
     float level_time = 0;             // Level +0xd8 (the shake's wobble)
     float dt = 1.0f / 60.0f;          // Game +0x100
+    float pov = 0.0f;                 // ours (sh_play --pov): horizontal field of view in degrees, overriding the
+                                      // wide/narrow target; 0 keeps the original's 90 (wide) or 60
     float edit_zoom = 0;              // the level's "editZoom" property (toFloat)
     float edit_pan[2] = {};           // the level's "editPan" property, two words
 };

@@ -147,7 +147,7 @@ endif()
 enable_testing()
 target_include_directories(sh_assets PUBLIC ${STB_INCLUDE_DIR})
 foreach(pair "asset_decode;sh_assets" "segment_mesh;sh_assets" "physics_solver;sh_physics" "audio;sh_audio"
-             "ui_script;sh_ui" "menu_backdrop;sh_game" "player_records;sh_game" "reticle;sh_assets"
+             "ui_script;sh_ui" "display;sh_game" "menu_backdrop;sh_game" "player_records;sh_game" "reticle;sh_assets"
              "level_script;sh_script")
   list(GET pair 0 name)
   list(GET pair 1 lib)

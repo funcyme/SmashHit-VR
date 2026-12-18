@@ -92,9 +92,9 @@ is saved in `~/.local/share/SmashHit-VR/SmashHit-VR`.
 | Rapid fire, during the green power-up | Hold the trigger | Hold left click |
 | Back, pause; quit from the main menu | B or menu button | Esc |
 | Recentre the view | Thumbstick or trackpad click, or C on the keyboard | Not needed |
-| Switch the aiming mode | A or X (grip on Vive and Windows MR), or G on the keyboard | Not needed |
+| Switch the aiming mode | A or X (grip on Vive and Windows MR), or G on the keyboard | G switches between pointer aiming and mouse-look aiming |
 
-The button cycles through three aiming modes, with a short buzz each time:
+In VR, the button cycles through three aiming modes, with a short buzz each time:
 
 1. **Hand** (the default): aim and pick menu items with the controller, shown by a red reticle.
 2. **Head**: aim and pick by looking, with the red reticle where you look. Either trigger throws.
@@ -102,6 +102,11 @@ The button cycles through three aiming modes, with a short buzz each time:
    still shows in the menus and the pause menu.
 
 Your choice is remembered.
+
+In a window, aiming is at the pointer by default. Press **G** for **mouse-look** aiming: moving the mouse turns
+the camera, the cursor is locked in the window and hidden, and a red reticle at the centre of the screen shows
+where the balls go, as with head aiming in VR. Press **G** again to return to pointer aiming; the camera
+recentres as you switch. Mouse-look is never the starting mode.
 
 ## Game modes
 
