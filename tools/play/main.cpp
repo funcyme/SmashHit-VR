@@ -6,7 +6,7 @@
 //                        streak saved for it (25 and 0 when that checkpoint was never reached); --balls overrides
 //                        the balls. With both given, the checkpoint wins.
 //     --pov N            flat window only: the horizontal field of view in degrees (default 90)
-//     --mode M           player mode (default 1)
+//     --gamemode M       game mode: 0 training, 1 classic (default), 2 expert, 3 zen
 //     --balls B          starting balls (default 25)
 //     --frames N         run N frames, then exit (with --screenshot: the last frame is saved)
 //     --screenshot OUT   save the last frame as PNG (needs --frames)
@@ -176,7 +176,7 @@ bool parse_args(int argc, char** argv, Options& o) {
             const float v = std::strtof(argv[++i], &end);
             if (end == argv[i] || *end != '\0' || !(v > 1.0f && v < 179.0f)) return false;
             o.pov = v;
-        } else if (a == "--mode") {
+        } else if (a == "--gamemode") {
             if (!next_int(o.mode)) return false;
             o.mode_given = true;
         } else if (a == "--balls") {
@@ -537,7 +537,7 @@ public:
             text << in.rdbuf();
             if (in && !records_.parse(text.str())) std::fprintf(stderr, "could not read %s\n", records_path_.string().c_str());
         }
-        // The menu starts in the saved mode unless --mode is given (--room runs keep --mode's default, 1).
+        // The menu starts in the saved mode unless --gamemode is given (--room runs keep --gamemode's default, 1).
         if (opt.mode_given) records_.current_mode = std::clamp(opt.mode, 0, 3);
         scoring_.player_mode = direct_ ? std::clamp(opt.mode, 0, 3) : records_.current_mode;
         // A --checkpoint start takes the balls and streak saved for that checkpoint (Player::loadCheckpoint, as
@@ -2321,8 +2321,8 @@ void print_usage(const char* prog, FILE* out) {
                  "  --room N        skip the menu and start at campaign room N\n"
                  "  --checkpoint N  skip the menu and start at campaign checkpoint N (its first room, with its\n"
                  "                  saved balls/streak; --balls overrides the balls; wins over --room)\n"
-                 "  --pov N         flat window only: horizontal field of view in degrees (default 90)\n"
-                 "  --mode M        player mode (default 1)\n"
+                 "  --pov N         desktop mode only: horizontal field of view in degrees (default 90); 90 - PC optimized, 60 - Mobile experience\n"
+                 "  --gamemode M    game mode: 0 training, 1 classic (default), 2 mayhem, 3 zen\n"
                  "  --balls B       starting balls (default 25)\n"
                  "  --frames N      run N frames, then exit (with --screenshot: the last frame is saved)\n"
                  "  --screenshot F  save the last frame as PNG (needs --frames)\n"
