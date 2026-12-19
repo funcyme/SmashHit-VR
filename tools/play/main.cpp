@@ -31,9 +31,12 @@
 //
 // Controls: left click throws a ball at the pointer (and clicks the menus), F fast forward, S pause, Esc the game's
 //           "back" (pause menu in a level, closing menus; at the top of the menu it quits). In the flat window G
-//           switches between pointer aiming (the default) and mouse-look aiming: the mouse turns the camera with
-//           the cursor locked and hidden in the window, a reticle at the screen's centre aims the balls (as head
-//           aiming in VR), and switching back recentres the camera. With --room/--checkpoint: after a
+//           switches between pointer aiming (the default) and mouse-look aiming (in a level only, never in the
+//           menus): the mouse turns the camera with the cursor locked and hidden in the window, a reticle at the
+//           screen's centre aims the balls (as head aiming in VR), and switching back recentres the camera (C
+//           recentres it on demand in mouse-look). Esc's
+//           pause menu frees the cursor while it is open and mouse-look returns on resume, camera unrecentred;
+//           S pause keeps it on, so the camera still turns while paused. With --room/--checkpoint: after a
 //           game over a click restarts, R restarts from the current level's first room.
 //
 // The game logic is the port's game::Level (checked against the original frame by frame). Rendering is a first
@@ -768,6 +771,7 @@ public:
             io_.properties["paused"] = "0";
             pause_blend_ = 0.0f;
             io_.paused = false;
+            mouse_look_suspended_ = false;  // Esc's pause menu is over: mouse-look back on, camera as left (no recenter)
         } else if (word == "audio.togglemusic" || word == "audio.togglesound") {
             // Game::handleCommand: 0.3 -> 0.7 -> 1 -> 0 -> 0.3; music coming back from 0 restarts the menu's music.
             const bool music = word == "audio.togglemusic";
@@ -809,6 +813,9 @@ public:
         io_.state = s;
         if (s == 1) {
             if (menu_) menu_->handle_command("activate");
+            // No mouse-look in the menu: off for good (recentred, as a G switch back does), not just suspended.
+            if (mouse_look_) mouse_look_ = false, mouse_yaw_ = mouse_pitch_ = 0.0f, io_.camera_rotation = mouse_look_quat();
+            mouse_look_suspended_ = false;
             io_.properties["paused"] = "0";
             io_.paused = false;
             play_menu_music();
@@ -864,6 +871,7 @@ public:
         scoring_.balls = balls, scoring_.streak = streak;
         io_.properties["paused"] = "0";
         io_.paused = false;
+        mouse_look_suspended_ = false;  // a (re)start resumes play: mouse-look back on, unrecentred
         level_->reset();
         level_loaded_ = true;
         // No recenter on a level start: the startup/manual heading and origin carry over from the menu.
@@ -887,10 +895,18 @@ public:
             quit_ = true;
             return;
         }
-        // While S's "paused" property is on, Esc must not open the game's own pause menu on top of it.
-        if (state_ == 3 && io_.properties["paused"] != "0") return;
+        // While S's "paused" property is on, Esc must not open the game's own pause menu on top of it. But when
+        // Esc's menu is already open (mouse-look suspended) that same property is on and Esc is how it closes,
+        // so let it through to the HUD then.
+        if (state_ == 3 && io_.properties["paused"] != "0" && !mouse_look_suspended_) return;
         if (state_ == 1 && menu_) menu_->handle_command("back");
-        if (state_ == 3 && hud_) hud_->handle_command("back");
+        if (state_ == 3 && hud_) {
+            // Esc toggles the pause menu: while it is open mouse-look is off (the cursor is free for its buttons),
+            // and it comes back on resume with the camera as left. Toggled before the HUD sees "back", so a resume
+            // the HUD fires while closing the menu (game.resume, above) leaves it off, not on again.
+            if (mouse_look_) mouse_look_suspended_ = !mouse_look_suspended_;
+            hud_->handle_command("back");
+        }
     }
     bool quit_requested() const { return quit_; }
     // The vibration asked for since the last call (0 none).
@@ -912,16 +928,23 @@ public:
     // Ours, flat window only: mouse-look aiming, G's other desktop mode besides the pointer (the default, never
     // on at startup). The mouse turns the camera (the cursor is locked and hidden by the loop, which also reads
     // the relative motion), a reticle at the screen's centre aims the balls as head aiming does in VR, and every
-    // switch recentres the camera, so leaving this mode faces forward again.
-    bool mouse_look() const { return mouse_look_; }
+    // switch recentres the camera, so leaving this mode faces forward again. It is a level mode only (off in the
+    // menu, see enter_state), and Esc's pause menu suspends it without recentring: mouse_look() is the effective
+    // state (wanted and not suspended), so the loop's cursor lock, the reticle and the aim all follow the suspension.
+    bool mouse_look() const { return mouse_look_ && !mouse_look_suspended_; }
     void toggle_mouse_look() {
-        if (vr_) return;  // the headset aims with the head or the hand, never the mouse
+        if (vr_ || state_ != 3 || mouse_look_suspended_) return;  // no mouse-look in the menus (or under Esc's pause)
         mouse_look_ = !mouse_look_;
         mouse_yaw_ = mouse_pitch_ = 0.0f;  // recentred on the switch, either way
         io_.camera_rotation = mouse_look_quat();
     }
+    void recenter_mouse_look() {  // C in mouse-look: face forward again, staying in mouse-look
+        if (!mouse_look() || vr_) return;
+        mouse_yaw_ = mouse_pitch_ = 0.0f;
+        io_.camera_rotation = mouse_look_quat();
+    }
     void mouse_look_motion(float dx, float dy) {  // relative mouse motion, in pixels
-        if (!mouse_look_ || vr_) return;
+        if (!mouse_look() || vr_) return;
         constexpr float kSens = 0.0022f;      // radians per pixel
         constexpr float kMaxPitch = 1.553f;   // just short of straight up/down
         mouse_yaw_ -= dx * kSens;
@@ -1042,7 +1065,7 @@ public:
         touch_held_ = firing;
         io_.aim_override.reset();
         if (firing && vr_) io_.aim_override = phys::qi_mul(level_->camera_roll, vr_aim_);
-        else if (firing && mouse_look_) io_.aim_override = phys::qi_mul(level_->camera_roll, io_.camera_rotation);
+        else if (firing && mouse_look()) io_.aim_override = phys::qi_mul(level_->camera_roll, io_.camera_rotation);
         else if (firing && width_ > 0)
             io_.aim_override = aim_towards(throw_ball ? display_.pixel_to_world_dir(px, py) : display_.pixel_to_world_dir(pointer_.x, pointer_.y));
         io_.properties["frame"] = std::to_string(frame_);
@@ -1144,6 +1167,13 @@ public:
         const ui::UiPointer p = gui_pointer();
         if (menu_ && menu_trans_ > 0.05f) menu_->tick(io_.dt, touches, p);
         if (hud_ && menu_trans_ < 0.95f) hud_->tick(io_.dt, touches, p);
+        // The HUD resumes Esc's pause menu by clearing "paused" itself (mgSet), not always via game.resume:
+        // a fall of the property while suspended ends the suspension, whichever path cleared it.
+        const bool paused_now = io_.properties["paused"] != "0";
+        if (paused_now != paused_property_) {
+            if (!paused_now) mouse_look_suspended_ = false;
+            paused_property_ = paused_now;
+        }
         effects_.end_frame();
         // RenderLevel::fillBuffers2 draws three random alphas per laser every frame: once per game frame here too.
         laser_verts_.clear();
@@ -1152,7 +1182,7 @@ public:
         d.game_state = io_.state, d.camera_rotation = io_.camera_rotation, d.eye = 0, d.pov = pov_;
         d.level_camera = level_->camera, d.level_roll = level_->camera_roll, d.level_time = level_->sim_time;
         d.dt = io_.dt;
-        if (!stopped) display_.update(d);
+        if (!stopped || mouse_look()) display_.update(d);  // stopped by S pause, mouse-look still turns the camera
         io_.keys_pressed.clear();
         if (!frozen && !stopped) ++frame_;
     }
@@ -1465,7 +1495,7 @@ public:
         // (With head aiming and no reticle, as the Gear VR played, it is hidden only while a level runs unpaused: the
         // menus and the pause menu keep it. The flat window's mouse-look aiming keeps it at the centre instead.)
         const bool playing = state_ == 3 && requested_ == 3 && level_loaded_ && pause_blend_ == 0.0f;
-        if ((vr_ && !(records_.aim == Aim::kGearVr && playing)) || mouse_look_) {
+        if ((vr_ && !(records_.aim == Aim::kGearVr && playing)) || mouse_look()) {
             // The red scope reticle (reticle.hpp), made once and kept with the UI textures under a name the game's
             // assets can't have. About 1.5 degrees across; a little smaller while the trigger is held.
             static const std::string kReticle = "#reticle";
@@ -1972,6 +2002,7 @@ private:
     bool ui_stepped_ = true;  // a game step ran since the UI scripts last drew
     float rumble_ = 0.0f;
     float pause_blend_ = 0.0f;         // Game +0x1e8
+    bool paused_property_ = false;     // last step's "paused" property (its fall ends Esc's mouse-look suspension)
     bool music_sync_allowed_ = false;  // real-time play with sound
     bool campaign_bosses_ = false;  // the room list includes boss rooms (expert mode)
     std::vector<ui::UiBatch> ui_world_, ui_menu_, ui_hud_;  // this frame's UI batches
@@ -1981,6 +2012,7 @@ private:
     phys::Quat vr_aim_{0, 0, 0, 1};  // the aiming hand's orientation (LOCAL space)
     float pov_ = 0.0f;           // --pov (0 = the game's own field of view)
     bool mouse_look_ = false;    // flat window: G's mouse-look aiming (off unless switched to; never in VR)
+    bool mouse_look_suspended_ = false;  // Esc's pause menu: mouse-look off while open, back on resume (no recenter)
     float mouse_yaw_ = 0.0f, mouse_pitch_ = 0.0f;  // the mouse-look camera's angles, radians
     int start_balls_ = 25, start_streak_ = 0;      // a direct (--room/--checkpoint) run's starting balls and streak
     bool recenter_requested_ = true;  // XrRig::recenter once at startup, on the first valid head pose
@@ -2133,7 +2165,7 @@ int run(const Options& opt) {
         game.set_no_hud(opt.no_hud);
         int hand = 1;  // the hand that aims: the one that last pulled its trigger (right to start)
         // A press waits for the next game step: the headset's frames come faster than the 60 Hz steps.
-        bool running = true, clicked = false, pause = false, xr_throw = false, look_warp_pending = false;
+        bool running = true, clicked = false, pause = false, xr_throw = false, look_warp_pending = false, look_on = false;
         float mx = 0, my = 0;
         Uint64 last = SDL_GetTicksNS();
         double accumulator = 0;
@@ -2150,12 +2182,14 @@ int run(const Options& opt) {
                         } else {  // flat window: pointer aiming <-> mouse-look (the cursor locks while it is on)
                             game.toggle_mouse_look();
                             SDL_SetWindowRelativeMouseMode(window, game.mouse_look());
-                            look_warp_pending = game.mouse_look();  // the lock warps the cursor to the centre: drop that motion
+                            look_warp_pending = look_on = game.mouse_look();  // the lock warps the cursor to the centre: drop that motion
                         }
                     }
                     if (e.key.key == SDLK_S) pause = true;
                     if (e.key.key == SDLK_R && game.direct()) game.restart(game.start_balls());
-                    if (e.key.key == SDLK_C && xr) xr->recenter();
+                    if (e.key.key == SDLK_C) {
+                        if (xr) xr->recenter(); else game.recenter_mouse_look();
+                    }
                 }
                 if (e.type == SDL_EVENT_MOUSE_MOTION && game.mouse_look() && !look_warp_pending)
                     game.mouse_look_motion(e.motion.xrel, e.motion.yrel);
@@ -2165,6 +2199,7 @@ int run(const Options& opt) {
                     // Alt-tabbing out would strand the locked cursor; switch back (recentring) and free it.
                     game.toggle_mouse_look();
                     SDL_SetWindowRelativeMouseMode(window, false);
+                    look_on = false;
                 }
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
                     if (game.direct() && game.game_over()) {
@@ -2250,6 +2285,13 @@ int run(const Options& opt) {
                 game.step(shoot, hold, px, py, keys[SDL_SCANCODE_F], pause);
                 clicked = false, pause = false;
                 ++frames;
+            }
+            // Esc's pause menu, the main menu and a resume change mouse-look inside the game (see Game::back);
+            // the window's relative mouse mode is the loop's to follow.
+            if (game.mouse_look() != look_on) {
+                look_on = game.mouse_look();
+                SDL_SetWindowRelativeMouseMode(window, look_on);
+                look_warp_pending = look_on;  // the lock warps the cursor to the centre: drop that motion
             }
             if (xr) {
                 const float r = game.take_rumble();
