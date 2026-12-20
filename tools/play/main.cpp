@@ -1,44 +1,3 @@
-// sh_play: the game, flat on the PC, read straight from the user's APK.
-//
-//   sh_play <game.apk> [options]
-//     --room N           skip the menu and start at campaign room N (without it: the game's menu)
-//     --checkpoint N     like --room, but start at campaign checkpoint N: its first room, with the balls and
-//                        streak saved for it (25 and 0 when that checkpoint was never reached); --balls overrides
-//                        the balls. With both given, the checkpoint wins.
-//     --pov N            flat window only: the horizontal field of view in degrees (default 90)
-//     --gamemode M       game mode: 0 training, 1 classic (default), 2 expert, 3 zen
-//     --balls B          starting balls (default 25)
-//     --frames N         run N frames, then exit (with --screenshot: the last frame is saved)
-//     --screenshot OUT   save the last frame as PNG (needs --frames)
-//     --autofire K       shoot at the screen centre every K frames (for unattended runs)
-//     --mute             no sound (the room time then runs on the game clock instead of the music)
-//     --click F:X:Y      press the pointer at window pixel (X, Y) on frame F and release it on the next; it rests
-//                        there from F - 2 (for unattended runs; repeatable)
-//     --back F           the game's back key (Esc) on frame F (for unattended runs; repeatable)
-//     --vr               play in an OpenXR headset (the window mirrors the left eye); the trigger throws along the
-//                        controller and picks on the menus, the menu / B button is "back"
-//     --gaze             with --vr: start with head aiming and no reticle, as the Gear VR original (any trigger throws);
-//                        A / X, grip or G cycles hand -> head -> head without the reticle
-//     --realtime         with --frames: step at 60 Hz of real time (unattended runs otherwise go as fast as they
-//                        can, and then the room time does not follow the music)
-//     --size WxH         window size in pixels (default 1280x720), e.g. for --screenshot
-//     --no-hud           do not draw the in-level HUD (ball counter), e.g. for --screenshot
-//     --logo W:TOP       with --screenshot: the game's logo on it, W of its width wide and TOP of its height down
-//                        (fractions; for the Steam library artwork)
-//   sh_play <game.apk> --export-art DIR
-//                        write the game's logo (logo.png) and app icon (icon.png) from the APK to DIR, then exit
-//                        (the Steam library artwork is made from these and --screenshot frames)
-//
-// Controls: left click throws a ball at the pointer (and clicks the menus), F fast forward, S pause, Esc the game's
-//           "back" (pause menu in a level, closing menus; at the top of the menu it quits). In the flat window G
-//           switches between pointer aiming (the default) and mouse-look aiming (in a level only, never in the
-//           menus): the mouse turns the camera with the cursor locked and hidden in the window, a reticle at the
-//           screen's centre aims the balls (as head aiming in VR), and switching back recentres the camera (C
-//           recentres it on demand in mouse-look). Esc's
-//           pause menu frees the cursor while it is open and mouse-look returns on resume, camera unrecentred;
-//           S pause keeps it on, so the camera still turns while paused. With --room/--checkpoint: after a
-//           game over a click restarts, R restarts from the current level's first room.
-//
 // The game logic is the port's game::Level (checked against the original frame by frame). Rendering is a first
 // version: the rooms' segment meshes with the game's room shader and fog, bodies, power-ups, buttons and debris
 // with a plain lit shader of our own. Sound: the game's sound banks, loops and level music (src/audio). Particles
@@ -130,7 +89,8 @@ struct Options {
     int room = 0, checkpoint = 0, mode = 1, balls = 25, frames = 0, autofire = 0;
     float pov = 0.0f;  // --pov: horizontal field of view in degrees (0 = the game's 90)
     bool mode_given = false, balls_given = false;
-    bool room_given = false, checkpoint_given = false, mute = false, realtime = false, vr = false, gaze = false;
+    bool room_given = false, checkpoint_given = false, mute = false, realtime = false, vr = true;
+    bool force_bosses = false;
     int width = 1280, height = 720;  // --size
     bool no_hud = false;             // --no-hud
     fs::path export_art;             // --export-art DIR
@@ -185,6 +145,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--balls") {
             if (!next_int(o.balls)) return false;
             o.balls_given = true;
+        } else if (a == "--force-bosses") {
+            o.force_bosses = true;
         } else if (a == "--frames") {
             if (!next_int(o.frames)) return false;
         } else if (a == "--autofire") {
@@ -193,10 +155,12 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.mute = true;
         } else if (a == "--realtime") {
             o.realtime = true;
-        } else if (a == "--vr") {
-            o.vr = true;
-        } else if (a == "--gaze") {
-            o.vr = o.gaze = true;
+        } else if (a == "--mode") {
+            if (i + 1 >= argc) return false;
+            const std::string launch_mode = argv[++i];
+            if (launch_mode == "vr") o.vr = true;
+            else if (launch_mode == "desktop") o.vr = false;
+            else return false;
         } else if (a == "--back" && i + 1 < argc) {
             o.backs.push_back(std::atoi(argv[++i]));
         } else if (a == "--click" && i + 1 < argc) {
@@ -466,8 +430,9 @@ public:
 
     Game(const AssetPack& pack, const Options& opt) : pack_(pack), audio_(pack), effects_(world_, rng_), display_(rng_) {
         auto read = [this](const std::string& path) { return read_asset(pack_, path); };
-        // Level::loadLevel keeps boss rooms only in expert mode (2); start_level reloads the list when the mode differs.
-        campaign_bosses_ = opt.mode == 2;
+        // Level::loadLevel keeps boss rooms only in expert mode (2), unless --force-bosses overrides that rule.
+        force_bosses_ = opt.force_bosses;
+        campaign_bosses_ = force_bosses_ || opt.mode == 2;
         const game::Campaign campaign = game::load_campaign(read, 0, campaign_bosses_);
         if (!campaign.ok || campaign.rooms.empty()) throw std::runtime_error("could not load the campaign (game.xml)");
         materials_.load_xml(read("materials.xml").value_or(""));
@@ -848,11 +813,14 @@ public:
             level_->rooms = std::move(own);
             level_->room_index = 0;
             own_rooms_ = true;
-        } else if (own_rooms_ || (scoring_.player_mode == 2) != campaign_bosses_) {  // the list follows the player mode (boss rooms)
-            own_rooms_ = false;
-            campaign_bosses_ = scoring_.player_mode == 2;
-            level_->rooms = game::load_campaign([this](const std::string& p) { return read_asset(pack_, p); }, 0,
-                                                campaign_bosses_).rooms;
+        } else {
+            const bool desired_bosses = force_bosses_ || scoring_.player_mode == 2;
+            if (own_rooms_ || desired_bosses != campaign_bosses_) {  // the list follows the mode, unless bosses are forced
+                own_rooms_ = false;
+                campaign_bosses_ = desired_bosses;
+                level_->rooms = game::load_campaign([this](const std::string& p) { return read_asset(pack_, p); }, 0,
+                                                    campaign_bosses_).rooms;
+            }
         }
         const std::vector<game::RoomDef>& rooms = level_->rooms;
         if (level_name_ != "quickload" && !own_level) {
@@ -960,7 +928,7 @@ public:
         return r;
     }
 
-    // --vr. The Gear VR original took the head orientation as Game +0x224 (it aims and steers the despawn rule) and
+    // --mode vr. The Gear VR original took the head orientation as Game +0x224 (it aims and steers the despawn rule) and
     // drew the GUI on a plane: GUI space scaled by 0.004 (y flipped) about (1024, 768), 10 units in front of a camera
     // that turns with the head (Display::update). Here the hand that aims replaces the gaze: its ray picks on that
     // plane and its orientation aims the balls (roll * hand, as roll * head was).
@@ -1111,7 +1079,7 @@ public:
             const float shake_before = display_.shake;
             level_->handle_input();
             level_->update();
-            // (ours, --vr) the controller buzzes: lightly on a throw, hard on a crash (Level::hitSomething shakes).
+            // (ours, --mode vr) the controller buzzes: lightly on a throw, hard on a crash (Level::hitSomething shakes).
             if (throw_ball || (held && level_->timers[5] > 0.0f)) rumble_ = std::max(rumble_, 0.2f);
             if (display_.shake > shake_before + 0.01f) rumble_ = 1.0f;
         }
@@ -1189,19 +1157,68 @@ public:
 
     bool game_over() const { return level_->game_over; }
     bool direct() const { return direct_; }
+    bool level_loaded() const { return level_loaded_; }
 
-    // With --room/--checkpoint: after a game over, back to the first room of the current level with the balls
-    // (and, for a checkpoint, the streak) the run started with.
-    void restart(int balls) {
+    // Restart at the first room of the room's current checkpoint (level).
+    void restart_checkpoint() {
         const std::vector<game::RoomDef>& rooms = level_->rooms;
         int i = level_->room_index;
         while (i > 0 && rooms[static_cast<size_t>(i - 1)].level == rooms[static_cast<size_t>(level_->room_index)].level) --i;
-        level_->room_index = i;
-        scoring_.balls = balls, scoring_.streak = start_streak_;
+        restart_at_room(i);
+    }
+
+    // Restart at the currently selected room, keeping the checkpoint's starting balls and streak.
+    void restart_room() {
+        restart_at_room(level_->room_index);
+    }
+
+    void cycle_checkpoint(int direction) {
+        if (level_->rooms.empty()) return;
+        std::vector<int> starts;
+        int first = -1;
+        for (int i = 0; i < static_cast<int>(level_->rooms.size()); ++i) {
+            const int level = level_->rooms[static_cast<size_t>(i)].level;
+            if (i == 0 || level != level_->rooms[static_cast<size_t>(i - 1)].level) starts.push_back(i);
+        }
+        for (size_t i = 0; i < starts.size(); ++i) {
+            if (starts[i] == level_->room_index || level_->room_index >= starts[i] &&
+                (i + 1 == starts.size() || level_->room_index < starts[i + 1])) {
+                first = static_cast<int>(i);
+                break;
+            }
+        }
+        if (first < 0) first = 0;
+        const int next = (first + direction + static_cast<int>(starts.size())) % static_cast<int>(starts.size());
+        restart_at_room(starts[static_cast<size_t>(next)]);
+    }
+
+    void cycle_room(int direction) {
+        if (level_->rooms.empty()) return;
+        const int count = static_cast<int>(level_->rooms.size());
+        const int next = (level_->room_index + direction + count) % count;
+        restart_at_room(next);
+    }
+
+    void restart_at_room(int room_index) {
+        const std::vector<game::RoomDef>& rooms = level_->rooms;
+        int balls = start_balls_, streak = start_streak_;
+        if (!direct_) {
+            int checkpoint_index = room_index;
+            while (checkpoint_index > 0 &&
+                   rooms[static_cast<size_t>(checkpoint_index - 1)].level == rooms[static_cast<size_t>(room_index)].level)
+                --checkpoint_index;
+            const int checkpoint = rooms[static_cast<size_t>(checkpoint_index)].level;
+            records_.load_checkpoint(scoring_.player_mode, checkpoint, balls, streak);
+            if (balls <= 0) balls = 25, streak = 0;
+        }
+        level_->room_index = room_index;
+        scoring_.balls = balls;
+        scoring_.streak = streak;
+        io_.properties["paused"] = "0";
+        io_.paused = false;
+        mouse_look_suspended_ = false;
         level_->reset();
     }
-    int start_balls() const { return start_balls_; }
-
     std::string status() const {
         char buf[200];
         if (!level_loaded_) return "Smash Hit VR - menu";
@@ -2005,9 +2022,10 @@ private:
     bool paused_property_ = false;     // last step's "paused" property (its fall ends Esc's mouse-look suspension)
     bool music_sync_allowed_ = false;  // real-time play with sound
     bool campaign_bosses_ = false;  // the room list includes boss rooms (expert mode)
+    bool force_bosses_ = false;     // --force-bosses keeps boss rooms in every game mode
     std::vector<ui::UiBatch> ui_world_, ui_menu_, ui_hud_;  // this frame's UI batches
     bool no_hud_ = false;        // --no-hud
-    bool vr_ = false;            // --vr: the headset gives the head, the aim and the GUI pointer
+    bool vr_ = false;            // --mode vr: the headset gives the head, the aim and the GUI pointer
     bool aim_pose_valid_ = false;  // the last vr_input's aim pose (hand or head) was tracked
     phys::Quat vr_aim_{0, 0, 0, 1};  // the aiming hand's orientation (LOCAL space)
     float pov_ = 0.0f;           // --pov (0 = the game's own field of view)
@@ -2161,7 +2179,6 @@ int run(const Options& opt) {
             SDL_GL_SetSwapInterval(0);  // the runtime paces the frames (xrWaitFrame)
         }
         int vr_frames = 0;  // frames handed to the headset
-        if (opt.gaze) game.set_aim(Game::Aim::kGearVr);
         game.set_no_hud(opt.no_hud);
         int hand = 1;  // the hand that aims: the one that last pulled its trigger (right to start)
         // A press waits for the next game step: the headset's frames come faster than the 60 Hz steps.
@@ -2186,7 +2203,19 @@ int run(const Options& opt) {
                         }
                     }
                     if (e.key.key == SDLK_S) pause = true;
-                    if (e.key.key == SDLK_R && game.direct()) game.restart(game.start_balls());
+                    if (e.key.key == SDLK_R && game.level_loaded()) {
+                        if ((e.key.mod & SDL_KMOD_SHIFT) != 0) game.restart_room();
+                        else game.restart_checkpoint();
+                    }
+                    if (game.level_loaded()) {
+                        const bool shift = (e.key.mod & SDL_KMOD_SHIFT) != 0;
+                        if (e.key.key == SDLK_UP) {
+                            if (shift) game.cycle_room(1); else game.cycle_checkpoint(1);
+                        }
+                        if (e.key.key == SDLK_DOWN) {
+                            if (shift) game.cycle_room(-1); else game.cycle_checkpoint(-1);
+                        }
+                    }
                     if (e.key.key == SDLK_C) {
                         if (xr) xr->recenter(); else game.recenter_mouse_look();
                     }
@@ -2203,7 +2232,7 @@ int run(const Options& opt) {
                 }
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
                     if (game.direct() && game.game_over()) {
-                        game.restart(game.start_balls());
+                        game.restart_checkpoint();
                         continue;
                     }
                     clicked = true;
@@ -2360,26 +2389,28 @@ int run(const Options& opt) {
 void print_usage(const char* prog, FILE* out) {
     std::fprintf(out,
                  "usage: %s <game.apk> [options]\n"
+                 "\nGameplay:\n"
+                 "  --mode M        launch mode: vr (default) or desktop\n"
                  "  --room N        skip the menu and start at campaign room N\n"
-                 "  --checkpoint N  skip the menu and start at campaign checkpoint N (its first room, with its\n"
-                 "                  saved balls/streak; --balls overrides the balls; wins over --room)\n"
+                 "  --checkpoint N  skip the menu and start at campaign checkpoint N (its first room, with its saved balls/streak; --balls overrides the balls; wins over --room)\n"
+                 "  --balls B       starting balls (default 25)\n"
+                 "  --force-bosses  include boss rooms in the campaign regardless of game mode\n"
                  "  --pov N         desktop mode only: horizontal field of view in degrees (default 90); 90 - PC optimized, 60 - Mobile experience\n"
                  "  --gamemode M    game mode: 0 training, 1 classic (default), 2 mayhem, 3 zen\n"
-                 "  --balls B       starting balls (default 25)\n"
-                 "  --frames N      run N frames, then exit (with --screenshot: the last frame is saved)\n"
-                 "  --screenshot F  save the last frame as PNG (needs --frames)\n"
-                 "  --autofire K    shoot at the screen centre every K frames\n"
+                 "  --size WxH      window size in pixels (default 1280x720)\n"
+                 "\nDebugging and testing:\n"
                  "  --mute          no sound\n"
+                 "  --screenshot F  save the last frame as PNG (needs --frames)\n"
+                 "  --realtime      with --frames: step at 60 Hz of real time\n"
+                 "  --logo W:TOP    with --screenshot: the game's logo on it (fractions of the width/height)\n"
+                 "  --frames N      run N frames, then exit (with --screenshot: the last frame is saved)\n"
+                 "  --autofire K    shoot at the screen centre every K frames\n"
                  "  --click F:X:Y   press the pointer at window pixel (X, Y) on frame F (repeatable)\n"
                  "  --hold F:T      hold the pointer at the window centre from frame F to T\n"
                  "  --powerup F:T   activate power-up type T on frame F\n"
                  "  --back F        the game's back key (Esc) on frame F (repeatable)\n"
-                 "  --vr            play in an OpenXR headset (the window mirrors the left eye)\n"
-                 "  --gaze          with --vr: head aiming and no reticle, as the Gear VR original\n"
-                 "  --realtime      with --frames: step at 60 Hz of real time\n"
-                 "  --size WxH      window size in pixels (default 1280x720)\n"
                  "  --no-hud        do not draw the in-level HUD (ball counter)\n"
-                 "  --logo W:TOP    with --screenshot: the game's logo on it (fractions of the width/height)\n"
+                 "\nOther:\n"
                  "  --help          show this help, then exit\n"
                  "       %s <game.apk> --export-art DIR\n"
                  "                  write the game's logo and app icon from the APK to DIR, then exit\n",

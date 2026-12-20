@@ -46,7 +46,7 @@ public:
     float fov = 0, fov_target = 0;      // +0x85c, +0x860
     phys::Vec3 corners[4];              // +0x874: the view rays through the four screen corners, divided by -z
     float shake = 0;                    // +0x8cc: set by a crash (at least 1), at most 2, counts down by dt
-    // This update's shake as applied above (position += offset, rotation = roll about z by -roll first); sh_play --vr
+    // This update's shake as applied above (position += offset, rotation = roll about z by -roll first)
     // puts it on the headset's eyes.
     phys::Vec3 shake_offset;
     float shake_roll = 0;

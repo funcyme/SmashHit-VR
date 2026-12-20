@@ -79,7 +79,7 @@ XWayland, and an OpenGL graphics driver. For VR, use SteamVR for Linux or anothe
 5. Start SteamVR, then play **Smash Hit VR** from Steam, or run `./SmashHit-VR`. As on Windows, it starts in your
    headset, or in a window if no VR runtime is ready.
 
-To always play in a window, run `./SmashHit-VR game.apk`. To insist on VR, run `./SmashHit-VR game.apk --vr`.
+To always play in a window, run `./SmashHit-VR game.apk --mode desktop`. VR remains the default.
 
 If you move the folder, run the two scripts again so Steam and the menu point at the new place. On Linux your progress
 is saved in `~/.local/share/SmashHit-VR/SmashHit-VR`.
@@ -93,6 +93,9 @@ is saved in `~/.local/share/SmashHit-VR/SmashHit-VR`.
 | Back, pause; quit from the main menu | B or menu button | Esc |
 | Recentre the view | Thumbstick or trackpad click, or C on the keyboard | C, in mouse-look aiming |
 | Switch the aiming mode | A or X (grip on Vive and Windows MR), or G on the keyboard | G switches between pointer aiming and mouse-look aiming |
+| Restart from the current checkpoint | - | R |
+| Restart from the current room | - | Shift+R |
+| Cycle checkpoints | - | Up/Down arrows; Shift+Up/Shift+Down cycles rooms |
 
 In VR, the button cycles through three aiming modes, with a short buzz each time:
 
