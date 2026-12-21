@@ -412,6 +412,36 @@ void UiScript::draw_visual(Visual& v) {
     emit(v.texture, false, c, uv, color);
 }
 
+// Script::Image::drawBorder: the texture repeated over the visual's bounds (the repeat count is the bounds
+// size over the texture size, so one tile spans tex/scale local units); edge tiles clip by uv fraction.
+void UiScript::draw_visual_border(Visual& v) {
+    if (v.kind != Kind::kImage || v.texture.empty() || v.tex_w <= 0 || v.tex_h <= 0) {
+        draw_visual(v);
+        return;
+    }
+    float color[4];
+    stack_color(v, color);
+    if (!(color[3] > 0.0f)) return;
+    const float sx = v.scale.value(0), sy = v.scale.value(1);
+    if (sx * sx + sy * sy == 0.0f) return;
+    const float w = v.width(), h = v.height();
+    const float tw = static_cast<float>(v.tex_w) / sx, th = static_cast<float>(v.tex_h) / sy;
+    if (!(tw > 0.0f) || !(th > 0.0f)) return;
+    const float du = v.crop[2] - v.crop[0], dv = v.crop[3] - v.crop[1];
+    for (float y0 = 0.0f; y0 < h; y0 += th) {
+        const float y1 = std::min(h, y0 + th);
+        const float v0 = v.crop[1], v1 = v.crop[1] + dv * ((y1 - y0) / th);
+        for (float x0 = 0.0f; x0 < w; x0 += tw) {
+            const float x1 = std::min(w, x0 + tw);
+            const float u0 = v.crop[0], u1 = v.crop[0] + du * ((x1 - x0) / tw);
+            float c[4][3];
+            box_corners3(v, x0, y0, x1, y1, c);
+            const float uv[4][2] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+            emit(v.texture, false, c, uv, color);
+        }
+    }
+}
+
 // GuiBox::render: the region of the texture, then per selection rect the pick test against the pointer, the highlight
 // (the hovered rect, or a radio group's selected one) and the select on a press. A press that picks nothing while the
 // box takes input selects its <outside> command.
@@ -749,7 +779,7 @@ void UiScript::register_bindings() {
         if (const Visual* v = visual(a.as_handle(0))) draw_pie(*v, a.as_float(1));
     });
     reg("mgDrawBorder", [this](const ScriptArgs& a, ScriptRet&) {
-        if (Visual* v = visual(a.as_handle(0))) draw_visual(*v);  // (the border tiling is not ported)
+        if (Visual* v = visual(a.as_handle(0))) draw_visual_border(*v);
     });
     reg("mgGet", [this](const ScriptArgs& a, ScriptRet& r) {
         const std::string k = a.as_string(0);
@@ -879,13 +909,42 @@ void UiScript::register_bindings() {
         b.menu_mesh = true;
         batches_.push_back(std::move(b));
     });
-    // Not ported yet: game modes, the menu grid (Menu::drawGrid; no shipped script calls it).
-    for (const char* name : {"mgCameraShake", "mgSetMode", "mgDrawMenuGrid"})
-        reg(name, [](const ScriptArgs&, ScriptRet&) {});
-    reg("mgGetUiSelectionCount", [](const ScriptArgs&, ScriptRet& r) { r.add_int(0); });
-    reg("mgGetUiSelectionInfo", [](const ScriptArgs&, ScriptRet& r) { r.add_string(""); });
-    reg("mgGetCheckpointPos", [](const ScriptArgs&, ScriptRet& r) { r.add_float(0), r.add_float(0); });
-    reg("mgGetScreenCoord", [](const ScriptArgs& a, ScriptRet& r) { r.add_float(a.as_float(0)), r.add_float(a.as_float(1)); });
+    reg("mgCameraShake", [this](const ScriptArgs& a, ScriptRet&) {  // at most 2; raises the shake, never lowers it
+        float v = a.as_float(0);
+        if (v > 2.0f) v = 2.0f;
+        if (env_.camera_shake && *env_.camera_shake <= v) *env_.camera_shake = v;
+    });
+    reg("mgSetMode", [this](const ScriptArgs& a, ScriptRet&) {  // Player::setMode
+        if (env_.set_player_mode) env_.set_player_mode(a.as_int(0));
+    });
+    // Menu::drawGrid (in the world viewport): a marker batch, drawn by the tool like mgDrawMenuMesh.
+    reg("mgDrawMenuGrid", [this](const ScriptArgs&, ScriptRet&) {
+        UiBatch b;
+        b.menu_grid = true;
+        batches_.push_back(std::move(b));
+    });
+    reg("mgGetUiSelectionCount", [ui_of](const ScriptArgs& a, ScriptRet& r) {
+        const Visual* v = ui_of(a.as_handle(0));
+        r.add_int(v ? static_cast<int>(v->rects.size()) : 0);
+    });
+    reg("mgGetUiSelectionInfo", [ui_of](const ScriptArgs& a, ScriptRet& r) {  // GuiBox::getSelection's string
+        const Visual* v = ui_of(a.as_handle(0));
+        r.add_string(v ? v->selection : std::string());
+    });
+    // Menu::getSegmentPos(checkpoint) in GUI coordinates: the layout the menu script computes for itself.
+    reg("mgGetCheckpointPos", [](const ScriptArgs& a, ScriptRet& r) {
+        const int i = a.as_int(0) + 1;
+        r.add_float(static_cast<float>((i % 7) * 250 + 220));
+        r.add_float(static_cast<float>(600 + (i / 7) * 300));
+    });
+    reg("mgGetScreenCoord", [this](const ScriptArgs& a, ScriptRet& r) {  // Display::worldToGui
+        if (env_.world_to_gui) {
+            const std::pair<float, float> g = env_.world_to_gui(a.as_float(0), a.as_float(1), a.as_float(2));
+            r.add_float(g.first), r.add_float(g.second);
+        } else {
+            r.add_float(a.as_float(0)), r.add_float(a.as_float(1));
+        }
+    });
 }
 
 }  // namespace sh::ui

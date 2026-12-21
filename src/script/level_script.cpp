@@ -630,6 +630,16 @@ void LevelScript::register_bindings() {
         const bool edge = a.size() > 1 && a.as_bool(1);
         r.add_bool(b && (edge ? b->down && !b->was_down : b->down));
     };
+    fns["mgIsButtonUp"] = [this](const ScriptArgs& a, ScriptRet& r) {  // (button [, just released])
+        const phys::ButtonEntity* b = level_->handles.get<phys::ButtonEntity>(a.as_handle(0));
+        const bool edge = a.size() > 1 && a.as_bool(1);
+        r.add_bool(b && (edge ? b->was_down && !b->down : !b->down));
+    };
+    fns["mgPowerUp"] = [this](const ScriptArgs& a, ScriptRet&) {  // (type, x, y, z): Room::createPowerUp, raw position
+        if (level_->create_powerup)
+            level_->create_powerup(a.as_string(0), {a.as_float(1), a.as_float(2), a.as_float(3)},
+                                   obstacle_.entities, obstacle_.id);
+    };
     fns["mgLaser"] = [this](const ScriptArgs& a, ScriptRet&) {  // (x, y, z, dx, dy, dz) in the obstacle's frame
         const Vec3 from = phys::qi_transform(obstacle_.position, obstacle_.rotation, {a.as_float(0), a.as_float(1), a.as_float(2)});
         const Vec3 dir = phys::qi_rotate(obstacle_.rotation, {a.as_float(3), a.as_float(4), a.as_float(5)});

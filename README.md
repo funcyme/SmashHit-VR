@@ -79,7 +79,7 @@ XWayland, and an OpenGL graphics driver. For VR, use SteamVR for Linux or anothe
 5. Start SteamVR, then play **Smash Hit VR** from Steam, or run `./SmashHit-VR`. As on Windows, it starts in your
    headset, or in a window if no VR runtime is ready.
 
-To always play in a window, run `./SmashHit-VR game.apk --mode desktop`. VR remains the default.
+To always play in a window, run `./SmashHit-VR game.apk --render-mode desktop`. VR remains the default.
 
 If you move the folder, run the two scripts again so Steam and the menu point at the new place. On Linux your progress
 is saved in `~/.local/share/SmashHit-VR/SmashHit-VR`.

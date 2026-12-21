@@ -155,7 +155,7 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.mute = true;
         } else if (a == "--realtime") {
             o.realtime = true;
-        } else if (a == "--mode") {
+        } else if (a == "--render-mode") {
             if (i + 1 >= argc) return false;
             const std::string launch_mode = argv[++i];
             if (launch_mode == "vr") o.vr = true;
@@ -555,6 +555,12 @@ public:
         body_depth_ = ShaderProgram(pack.read_text("shaders/bodydepth.glsl"), "bodydepth.glsl");
         body_refl_ = ShaderProgram(pack.read_text("shaders/bodyreflection.glsl"), "bodyreflection.glsl");
         sprite_refl_ = ShaderProgram(pack.read_text("shaders/spritereflection.glsl"), "spritereflection.glsl");
+        water_ = ShaderProgram(pack.read_text("shaders/water.glsl"), "water.glsl");
+        blit_ = ShaderProgram(pack.read_text("shaders/blitfbo.glsl"), "blitfbo.glsl");
+        blur_h_ = ShaderProgram(pack.read_text("shaders/blurh.glsl"), "blurh.glsl");
+        blur_v_ = ShaderProgram(pack.read_text("shaders/blurv.glsl"), "blurv.glsl");
+        dof_alpha_ = ShaderProgram(pack.read_text("shaders/dofalpha.glsl"), "dofalpha.glsl");
+        dof_ = ShaderProgram(pack.read_text("shaders/dof.glsl"), "dof.glsl");
         ball_tex_ = upload_texture(pack.read_texture("gfx/ball.png"));
         blob_ = upload_blob(game::shadow_blob(128), 128);
         // The engine reports twice the decoded size: the APK holds only the low-res images (QiTexture::markDownscaled).
@@ -640,6 +646,12 @@ public:
             level_->set_property(k, v);
         };
         env.asset_exists = [this](const std::string& path) { return pack_.contains(path); };
+        env.camera_shake = &display_.shake;
+        env.set_player_mode = [this](int m) { scoring_.player_mode = m; };
+        env.world_to_gui = [this](float x, float y, float z) {
+            const phys::Vec3 g = display_.world_to_gui({x, y, z});
+            return std::pair<float, float>{g.x, g.y};
+        };
         env.command = [this](const std::string& cmd) { game_command(cmd); };
         env.powerup_fraction = [this](const std::string& name) {  // Level timer[type] / 7
             const int id = game::Powerup::type_id(name);
@@ -928,7 +940,7 @@ public:
         return r;
     }
 
-    // --mode vr. The Gear VR original took the head orientation as Game +0x224 (it aims and steers the despawn rule) and
+    // --render-mode vr. The Gear VR original took the head orientation as Game +0x224 (it aims and steers the despawn rule) and
     // drew the GUI on a plane: GUI space scaled by 0.004 (y flipped) about (1024, 768), 10 units in front of a camera
     // that turns with the head (Display::update). Here the hand that aims replaces the gaze: its ray picks on that
     // plane and its orientation aims the balls (roll * hand, as roll * head was).
@@ -1079,7 +1091,7 @@ public:
             const float shake_before = display_.shake;
             level_->handle_input();
             level_->update();
-            // (ours, --mode vr) the controller buzzes: lightly on a throw, hard on a crash (Level::hitSomething shakes).
+            // (ours, --render-mode vr) the controller buzzes: lightly on a throw, hard on a crash (Level::hitSomething shakes).
             if (throw_ball || (held && level_->timers[5] > 0.0f)) rumble_ = std::max(rumble_, 0.2f);
             if (display_.shake > shake_before + 0.01f) rumble_ = 1.0f;
         }
@@ -1240,9 +1252,10 @@ public:
         return buf;
     }
 
-    // RenderLevel::draw, in its order as far as ported: the refraction buffer (quarter size,
-    // double-buffered, so glass shows last frame's), then the background, room, bodies, glass, glass creases, metal,
-    // and on top our stand-ins for what is not ported yet, then the sprites. Then the UI scripts (Game::draw).
+    // RenderLevel::draw, in its order: the DOF buffer (from last frame's scene target), the refraction buffer
+    // (quarter size, double-buffered, so glass shows last frame's), the scene into the DOF target (background,
+    // room, bodies, glass, creases, metal, water, reflections, shadows, discs, particles), then the DOF composite
+    // onto the view. Then the UI scripts (Game::draw).
     // The window: the Display's camera, and the GUI in the window's centred square.
     View window_view() const {
         View v;
@@ -1278,6 +1291,9 @@ public:
         game::build_body_buffers(world_, level_->camera, level_->sim_time, bodies_);
         const Mat4& view_proj = view_.world;
 
+        // The DOF buffer first (from last frame's scene target), then the refraction buffer.
+        draw_dof_buffer(view_proj, lower, upper);
+
         // The refraction buffer: background, room and opaque bodies with basic.glsl, then glass at 0.3 alpha where
         // glass is already behind glass (the stencil keeps the first glass layer out).
         const int rw = std::max(1, view_.w / 4), rh = std::max(1, view_.h / 4);
@@ -1304,7 +1320,7 @@ public:
         draw_mesh(basic_glass_, bodies_.glass_tex, view_proj, lower, upper, {});
         gl::Disable(gl::STENCIL_TEST);
         gl::Disable(gl::BLEND);
-        gl::BindFramebuffer(gl::FRAMEBUFFER, view_.fbo);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, scene_sets_[dof_slot_].fbo);  // the scene itself goes to the DOF target
 
         gl::Viewport(0, 0, view_.w, view_.h);
         gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -1332,6 +1348,7 @@ public:
         draw_triangle_list(edge_shader, debris_verts_, view_proj, lower, upper,
                            {bodies_.glass_tex.indices.empty() ? glassnormal_ : credits_, refr_[0].color});
         draw_mesh(metal_, bodies_.metal, view_proj, lower, upper, {refmap_, metalnormal_});
+        draw_water(view_proj, lower, upper);
 
         sprite_verts_.clear();
         discs_.clear();
@@ -1350,6 +1367,7 @@ public:
         draw_discs(view_proj);
         draw_particles(view_proj);
         draw_best_distance(view_proj);
+        composite_dof();
     }
 
     void draw_triangle_list(ShaderProgram& sh, const std::vector<game::BodyVertex>& tris, const Mat4& view_proj,
@@ -1580,13 +1598,13 @@ public:
     }
 
     // UI batches in GUI space (our 2D shader: solid, textured, or font alpha), blended over the frame.
-    // A menu_mesh marker draws the menu backdrop in between.
+    // A menu_mesh marker draws the menu backdrop in between; a menu_grid marker draws Menu::drawGrid's lines.
     void draw_ui_batches(const std::vector<ui::UiBatch>& batches) {
         size_t start = 0;
         for (size_t i = 0; i <= batches.size(); ++i) {
-            if (i < batches.size() && !batches[i].menu_mesh) continue;
+            if (i < batches.size() && !batches[i].menu_mesh && !batches[i].menu_grid) continue;
             draw_ui_run(std::span(batches).subspan(start, i - start));
-            if (i < batches.size()) draw_menu_mesh();
+            if (i < batches.size()) batches[i].menu_grid ? draw_menu_grid() : draw_menu_mesh();
             start = i + 1;
         }
     }
@@ -1710,6 +1728,113 @@ public:
             t.w = w, t.h = h;
         }
     }
+    // One DOF target at this size (the scene target depth-attached, the blur pair colour-only).
+    void ensure_target(Target& t, int w, int h, bool depth) {
+        if (t.w == w && t.h == h && (!depth || t.depth)) return;
+        if (!t.fbo) gl::GenFramebuffers(1, &t.fbo), gl::GenTextures(1, &t.color);
+        if (depth && !t.depth) gl::GenRenderbuffers(1, &t.depth);
+        gl::BindTexture(gl::TEXTURE_2D, t.color);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA, w, h, 0, gl::RGBA, gl::UNSIGNED_BYTE, nullptr);
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR);
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR);
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE);
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, t.fbo);
+        gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, t.color, 0);
+        if (depth) {
+            gl::BindRenderbuffer(gl::RENDERBUFFER, t.depth);
+            gl::RenderbufferStorage(gl::RENDERBUFFER, gl::DEPTH24_STENCIL8, w, h);
+            gl::FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::DEPTH_STENCIL_ATTACHMENT, gl::RENDERBUFFER, t.depth);
+        }
+        gl::ClearColor(0, 0, 0, 0);
+        gl::Clear(gl::COLOR_BUFFER_BIT);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+        t.w = w, t.h = h;
+    }
+    // The fullscreen ortho quad (positions in clip space, uvs alongside) for the DOF passes.
+    void draw_ortho_quad(ShaderProgram& sh, const Mat4& mvp) {
+        if (!dof_quad_vbo_) {
+            const float quad[] = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1};
+            gl::GenBuffers(1, &dof_quad_vbo_);
+            gl::BindBuffer(gl::ARRAY_BUFFER, dof_quad_vbo_);
+            gl::BufferData(gl::ARRAY_BUFFER, sizeof quad, quad, gl::STATIC_DRAW);
+        }
+        gl::UseProgram(sh.id());
+        gl::UniformMatrix4fv(sh.uniform("uMvpMatrix"), 1, gl::FALSE_, mvp.m);
+        gl::BindBuffer(gl::ARRAY_BUFFER, dof_quad_vbo_);
+        const gl::GLint qpos = sh.attrib("aPosition"), qtex = sh.attrib("aTexCoord");
+        if (qpos >= 0) {
+            gl::EnableVertexAttribArray(qpos);
+            gl::VertexAttribPointer(qpos, 2, gl::FLOAT, gl::FALSE_, 16, nullptr);
+        }
+        if (qtex >= 0) {
+            gl::EnableVertexAttribArray(qtex);
+            gl::VertexAttribPointer(qtex, 2, gl::FLOAT, gl::FALSE_, 16, reinterpret_cast<const void*>(8));
+        }
+        gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
+        if (qpos >= 0) gl::DisableVertexAttribArray(qpos);
+        if (qtex >= 0) gl::DisableVertexAttribArray(qtex);
+    }
+    void bind_unit(int unit, gl::GLuint tex) {
+        gl::ActiveTexture(gl::TEXTURE0 + unit);
+        gl::BindTexture(gl::TEXTURE_2D, tex);
+        gl::ActiveTexture(gl::TEXTURE0);
+    }
+    // RenderLevel::drawDofBuffer (before the refraction buffer): the previous frame's scene colour into the
+    // first blur target (alpha 0), this frame's geometry writing the blur factor into alpha (dofalpha.glsl:
+    // near geometry blurs most), then the horizontal and vertical blur passes. Ends in dof_[0].
+    void draw_dof_buffer(const Mat4& view_proj, const float lower[4], const float upper[4]) {
+        dof_slot_ = std::clamp(view_.slot, 0, 2);
+        Target& scene = scene_sets_[dof_slot_];
+        Target& a = dof_sets_[dof_slot_][0];
+        Target& b = dof_sets_[dof_slot_][1];
+        ensure_target(scene, view_.w, view_.h, true);
+        const int qw = std::max(1, view_.w / 4), qh = std::max(1, view_.h / 4);
+        ensure_target(a, qw, qh, false);
+        ensure_target(b, qw, qh, false);
+        const Mat4 identity;
+        gl::BindFramebuffer(gl::FRAMEBUFFER, a.fbo);
+        gl::Viewport(0, 0, qw, qh);
+        gl::Disable(gl::BLEND);
+        gl::Disable(gl::DEPTH_TEST);
+        gl::ClearColor(0, 0, 0, 0);
+        gl::Clear(gl::COLOR_BUFFER_BIT);
+        gl::ColorMask(gl::TRUE_, gl::TRUE_, gl::TRUE_, gl::FALSE_);
+        bind_unit(0, scene.color);
+        draw_ortho_quad(blit_, identity);
+        gl::ColorMask(gl::FALSE_, gl::FALSE_, gl::FALSE_, gl::TRUE_);
+        draw_room(*level_->current, view_proj, lower, upper, dof_alpha_);
+        if (level_->next) draw_room(*level_->next, view_proj, lower, upper, dof_alpha_);
+        draw_mesh(dof_alpha_, bodies_.glass, view_proj, lower, upper, {});
+        draw_mesh(dof_alpha_, bodies_.glass_tex, view_proj, lower, upper, {});
+        draw_mesh(dof_alpha_, bodies_.metal, view_proj, lower, upper, {});
+        gl::ColorMask(gl::TRUE_, gl::TRUE_, gl::TRUE_, gl::TRUE_);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, b.fbo);
+        gl::Clear(gl::COLOR_BUFFER_BIT);
+        bind_unit(0, a.color);
+        draw_ortho_quad(blur_h_, identity);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, a.fbo);
+        gl::Clear(gl::COLOR_BUFFER_BIT);
+        bind_unit(0, b.color);
+        draw_ortho_quad(blur_v_, identity);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, view_.fbo);
+        gl::Enable(gl::DEPTH_TEST);
+    }
+    // The final composite (dof.glsl): mix(scene, blurred, blurred.a) onto the view's target.
+    void composite_dof() {
+        const Mat4 identity;
+        gl::BindFramebuffer(gl::FRAMEBUFFER, view_.fbo);
+        gl::Viewport(0, 0, view_.w, view_.h);
+        gl::Disable(gl::DEPTH_TEST);
+        gl::Disable(gl::BLEND);
+        bind_unit(0, scene_sets_[dof_slot_].color);
+        bind_unit(1, dof_sets_[dof_slot_][0].color);
+        draw_ortho_quad(dof_, identity);
+        gl::ActiveTexture(gl::TEXTURE0 + 1);
+        gl::BindTexture(gl::TEXTURE_2D, 0);
+        gl::ActiveTexture(gl::TEXTURE0);
+        gl::BindTexture(gl::TEXTURE_2D, 0);
+    }
 
     // A body mesh with one of the game's body shaders (whatever attributes it declares) and textures on units 0, 1.
     void bind_body_vertices(ShaderProgram& sh, const game::BodyVertex* data, size_t count, gl::GLint attrs[4]) {
@@ -1759,6 +1884,49 @@ public:
         for (gl::GLint a : attrs)
             if (a >= 0) gl::DisableVertexAttribArray(a);
         gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, 0);
+    }
+    // Water::draw: the wave sheet through water.glsl, sampling the previous frame's refraction buffer.
+    void draw_water(const Mat4& view_proj, const float lower[4], const float upper[4]) {
+        if (!level_loaded_ || level_->waters.empty() || !water_.id()) return;
+        gl::Enable(gl::DEPTH_TEST);
+        gl::DepthFunc(gl::LEQUAL);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        use_body_shader(water_, view_proj, lower, upper, {refr_[0].color});
+        const float cam[3] = {level_->camera.x, level_->camera.y, level_->camera.z};
+        gl::Uniform3fv(water_.uniform("uCameraPos"), 1, cam);
+        const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        gl::UniformMatrix4fv(water_.uniform("uObjectMatrix"), 1, gl::FALSE_, identity);
+        if (!dyn_vbo_) gl::GenBuffers(1, &dyn_vbo_);
+        if (!body_ibo_) gl::GenBuffers(1, &body_ibo_);
+        const gl::GLint apos = water_.attrib("aPosition"), anorm = water_.attrib("aNormal");
+        for (const std::unique_ptr<game::Water>& w : level_->waters) {
+            if (w->indices.empty()) continue;
+            const float sz[2] = {w->half_x, w->half_z};
+            gl::Uniform2fv(water_.uniform("uSize"), 1, sz);
+            gl::BindBuffer(gl::ARRAY_BUFFER, dyn_vbo_);
+            gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(w->vertices.size() * sizeof(game::Water::Vertex)),
+                           w->vertices.data(), gl::STREAM_DRAW);
+            gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, body_ibo_);
+            gl::BufferData(gl::ELEMENT_ARRAY_BUFFER,
+                           static_cast<gl::GLsizeiptr>(w->indices.size() * sizeof(std::uint32_t)), w->indices.data(),
+                           gl::STREAM_DRAW);
+            const auto stride = static_cast<gl::GLsizei>(sizeof(game::Water::Vertex));
+            if (apos >= 0) {
+                gl::EnableVertexAttribArray(apos);
+                gl::VertexAttribPointer(apos, 3, gl::FLOAT, gl::FALSE_, stride, nullptr);
+            }
+            if (anorm >= 0) {
+                gl::EnableVertexAttribArray(anorm);
+                gl::VertexAttribPointer(anorm, 3, gl::FLOAT, gl::FALSE_, stride,
+                                        reinterpret_cast<const void*>(offsetof(game::Water::Vertex, normal)));
+            }
+            gl::DrawElements(gl::TRIANGLES, static_cast<gl::GLsizei>(w->indices.size()), gl::UNSIGNED_INT, nullptr);
+            if (apos >= 0) gl::DisableVertexAttribArray(apos);
+            if (anorm >= 0) gl::DisableVertexAttribArray(anorm);
+        }
+        gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, 0);
+        gl::Disable(gl::BLEND);
     }
     void draw_lines(ShaderProgram& sh, const std::vector<game::BodyVertex>& lines, const Mat4& view_proj,
                     const float lower[4], const float upper[4], std::initializer_list<gl::GLuint> textures) {
@@ -1999,6 +2167,37 @@ private:
         gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, 0);
     }
 
+    // Menu::drawGrid (mgDrawMenuGrid, in the world viewport): white lines at alpha 0.2 (the menu fade at +0x3a0
+    // squared, clamped, has no counterpart here) on the y = -5 and y = 9 planes, every 5 units.
+    void draw_menu_grid() {
+        std::vector<game::BodyVertex> lines;
+        const std::uint8_t a = static_cast<std::uint8_t>(0.2f * 255.0f);
+        auto vert = [&](float x, float y, float z) {
+            game::BodyVertex v{};
+            v.pos[0] = x, v.pos[1] = y, v.pos[2] = z;
+            v.normal[1] = 1.0f;
+            v.rgba[0] = v.rgba[1] = v.rgba[2] = 255, v.rgba[3] = a;
+            lines.push_back(v);
+        };
+        for (float x = -50.0f; x < 50.0f; x += 5.0f) {
+            vert(x, -5.0f, -100.0f), vert(x, -5.0f, 100.0f);
+            vert(x, 9.0f, -100.0f), vert(x, 9.0f, 100.0f);
+        }
+        for (float z = -200.0f; z < 50.0f; z += 5.0f) {
+            vert(-100.0f, -5.0f, z), vert(100.0f, -5.0f, z);
+            vert(-100.0f, 9.0f, z), vert(100.0f, 9.0f, z);
+        }
+        float lower[4], upper[4];
+        backdrop_.fog(scoring_.player_mode, io_.camera_rotation, lower, upper);
+        gl::Viewport(0, 0, view_.w, view_.h);
+        gl::Enable(gl::DEPTH_TEST);
+        gl::DepthFunc(gl::LEQUAL);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        draw_lines(basic_, lines, view_.world, lower, upper, {});
+        gl::Disable(gl::BLEND);
+    }
+
 
     const AssetPack& pack_;
     phys::PhysicsWorld world_;
@@ -2025,7 +2224,7 @@ private:
     bool force_bosses_ = false;     // --force-bosses keeps boss rooms in every game mode
     std::vector<ui::UiBatch> ui_world_, ui_menu_, ui_hud_;  // this frame's UI batches
     bool no_hud_ = false;        // --no-hud
-    bool vr_ = false;            // --mode vr: the headset gives the head, the aim and the GUI pointer
+    bool vr_ = false;            // --render-mode vr: the headset gives the head, the aim and the GUI pointer
     bool aim_pose_valid_ = false;  // the last vr_input's aim pose (hand or head) was tracked
     phys::Quat vr_aim_{0, 0, 0, 1};  // the aiming hand's orientation (LOCAL space)
     float pov_ = 0.0f;           // --pov (0 = the game's own field of view)
@@ -2036,7 +2235,7 @@ private:
     bool recenter_requested_ = true;  // XrRig::recenter once at startup, on the first valid head pose
 
     ShaderProgram room_, clear_, sprite_, basic_, basic_glass_, bodytex_, glass_, glass_tex_, metal_, shadow_, ball_, body_depth_, body_refl_, sprite_refl_,
-        ui_shader_;
+        ui_shader_, water_, blit_, blur_h_, blur_v_, dof_alpha_, dof_;
     ui::GuiState gui_;  // before the scripts: they unregister their modal boxes from it
     ui::UiPointer pointer_;  // window pixels
     std::unique_ptr<ui::UiScript> hud_, menu_;
@@ -2056,6 +2255,10 @@ private:
     gl::GLuint quad_vbo_ = 0, dyn_vbo_ = 0, sprite_ibo_ = 0, body_ibo_ = 0;
     Target refr_sets_[3][2];         // the refraction pair per view: the window, the left eye, the right eye
     Target* refr_ = refr_sets_[0];
+    Target scene_sets_[3];           // the DOF scene target per view (+0x7b4c), full size with depth/stencil
+    Target dof_sets_[3][2];          // the DOF blur pair per view (+0x7b74/+0x7b9c), quarter size, colour only
+    int dof_slot_ = 0;
+    gl::GLuint dof_quad_vbo_ = 0;
     game::BodyBuffers bodies_;
     gl::GLuint ball_tex_ = 0, blob_ = 0, doors_ = 0;
     std::vector<game::BodyVertex> debris_verts_, refl_mask_, refl_walls_;
@@ -2389,8 +2592,9 @@ int run(const Options& opt) {
 void print_usage(const char* prog, FILE* out) {
     std::fprintf(out,
                  "usage: %s <game.apk> [options]\n"
+                 "\nLaunch:\n"
+                 "  --render-mode M render mode: vr (default) or desktop\n"
                  "\nGameplay:\n"
-                 "  --mode M        launch mode: vr (default) or desktop\n"
                  "  --room N        skip the menu and start at campaign room N\n"
                  "  --checkpoint N  skip the menu and start at campaign checkpoint N (its first room, with its saved balls/streak; --balls overrides the balls; wins over --room)\n"
                  "  --balls B       starting balls (default 25)\n"

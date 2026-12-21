@@ -35,6 +35,8 @@ struct Harness {
     GuiState gui;
     sh::Rand48 rng;
     bool flat_menu = false;
+    float shake = 0;
+    int player_mode = -1;
     std::unique_ptr<UiScript> script;
 
     void start(const std::string& path) {
@@ -51,6 +53,9 @@ struct Harness {
             return true;
         };
         env.command = [this](const std::string& c) { commands.push_back(c); };
+        env.camera_shake = &shake;
+        env.set_player_mode = [this](int m) { player_mode = m; };
+        env.world_to_gui = [](float x, float y, float) { return std::pair<float, float>{x * 2, y * 2}; };
         script = std::make_unique<UiScript>(rng, std::move(env), gui);
         if (!script->load(path)) std::printf("load failed: %s\n", path.c_str());
     }
@@ -341,12 +346,57 @@ end
     check(image_batches == 2, "image batches around it stay separate");
 }
 
+void test_misc_bindings() {
+    Harness h;
+    h.files["ui/main.lua"] = R"(
+function init()
+  im = mgCreateImage("t.png")
+  mgSetScale(im, 4, 4)
+end
+function draw()
+  local x, y = mgGetCheckpointPos(6)
+  mgCommand("cp" .. tostring(x) .. "," .. tostring(y))
+  mgCameraShake(1.5)
+  mgCameraShake(0.5)
+  mgSetMode(3)
+  local gx, gy = mgGetScreenCoord(10, 20, 0)
+  mgCommand("g" .. tostring(gx) .. "," .. tostring(gy))
+  mgCommand("sel" .. tostring(mgGetUiSelectionCount(0)) .. ":" .. mgGetUiSelectionInfo(0))
+  mgDrawBorder(im)
+  mgDrawMenuGrid()
+end
+)";
+    h.start("ui/main.lua");
+    const std::vector<UiBatch>& batches = h.frame(at(0, 0));
+    check(near(h.shake, 1.5f), "mgCameraShake raises the shake (and never lowers it)");
+    check(h.player_mode == 3, "mgSetMode sets the player mode");
+    bool saw_cp = false, saw_gui = false, saw_sel = false;
+    for (const std::string& c : h.commands) {
+        if (c == "cp220,900") saw_cp = true;
+        if (c == "g20,40") saw_gui = true;
+        if (c == "sel0:") saw_sel = true;
+    }
+    check(saw_cp, "mgGetCheckpointPos(6) = (220, 900)");
+    check(saw_gui, "mgGetScreenCoord goes through worldToGui");
+    check(saw_sel, "mgGetUiSelectionCount/Info of a null handle");
+    int border_verts = 0;
+    bool saw_grid = false;
+    for (const UiBatch& b : batches) {
+        if (b.texture == "ui/t.png") border_verts += static_cast<int>(b.vertices.size());
+        if (b.menu_grid) saw_grid = true;
+    }
+    // The 200x100 image at scale 4 tiles every 50x25 local units: 4 x 4 tiles, 6 vertices each.
+    check(border_verts == 96, "mgDrawBorder tiles the texture over the bounds");
+    check(saw_grid, "mgDrawMenuGrid marks a menu-grid batch");
+}
+
 int main() {
     test_picking();
     test_drag();
     test_menu_turn();
     test_depth_picking();
     test_fullscreen_color();
+    test_misc_bindings();
     if (g_failures) std::printf("%d FAILED\n", g_failures);
     return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

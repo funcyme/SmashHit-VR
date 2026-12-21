@@ -104,6 +104,10 @@ struct ScriptLevel {
     // Level::create(2) + Entity::setObstacle for mgCreateButton: a button at pos owned by the obstacle.
     std::function<phys::ButtonEntity*(phys::Vec3 pos, std::vector<phys::Entity*>* owner_list, const void* owner)>
         create_button;
+    // Room::createPowerUp for mgPowerUp: a power-up of the named type at pos, owned by the obstacle.
+    std::function<void(const std::string& type, phys::Vec3 pos, std::vector<phys::Entity*>* owner_list,
+                       const void* owner)>
+        create_powerup;
     // Level::addLaser for mgLaser: a beam from the point along the direction (100 units).
     std::function<void(phys::Vec3 from, phys::Vec3 dir)> add_laser;
     // ParticleSystem::spawn on the Level's smoke system (+0x1bc) for mgSmoke: world position and velocity.

@@ -32,6 +32,10 @@ struct UiEnv {
     // Player::getHighScore for a checkpoint (the second value is the best streak there); -1: the overall high score.
     std::function<std::pair<int, int>(int checkpoint)> high_score;
     std::function<void(const std::string& path, float volume, float pitch)> play_sound;
+    float* camera_shake = nullptr;  // Display +0x8cc (mgCameraShake)
+    std::function<void(int)> set_player_mode;  // Player::setMode (mgSetMode)
+    // Display::worldToGui for mgGetScreenCoord: a world point to GUI coordinates.
+    std::function<std::pair<float, float>(float x, float y, float z)> world_to_gui;
     std::function<bool(const std::string& path)> asset_exists;  // for sounds named beside the script
     std::function<void()> select_sound;  // GuiBox::select plays the next sound of the UI select bank
     float visible_top = 192, visible_bottom = 1344, visible_left = 0, visible_right = 2048;
@@ -81,6 +85,7 @@ struct UiBatch {
     std::optional<std::array<float, 4>> clip;
     std::vector<UiVertex> vertices;
     bool menu_mesh = false;
+    bool menu_grid = false;  // mgDrawMenuMesh's sibling: Menu::drawGrid's floor lines in the world viewport
     // A head-locked overlay (mgFullScreenColor, the VR reticle): drawn with an identity matrix, not on the GUI
     // plane. Without a texture only color[4] is used (a solid triangle); with one, positions/uvs are NDC corners.
     bool fullscreen = false;
@@ -162,6 +167,7 @@ private:
     void stack_color(const Visual& v, float out[4]) const;
     void emit(const std::string& texture, bool font, const float corners[4][3], const float uv[4][2], const float color[4]);
     void draw_visual(Visual& v);
+    void draw_visual_border(Visual& v);  // Script::Image::drawBorder: the texture tiled over the visual's bounds
     void draw_ui(Visual& v, const float color[4]);
     void draw_pie(const Visual& v, float fraction);
     void push_canvas(Visual& canvas);

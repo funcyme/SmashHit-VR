@@ -102,6 +102,7 @@ add_library(sh_game
   src/game/sound_bank.cpp
   src/game/viewport.cpp
   src/game/room.cpp
+  src/game/water.cpp
 )
 target_include_directories(sh_game PUBLIC src)
 target_link_libraries(sh_game PUBLIC sh_script PRIVATE pugixml::pugixml)
@@ -147,7 +148,7 @@ endif()
 enable_testing()
 target_include_directories(sh_assets PUBLIC ${STB_INCLUDE_DIR})
 foreach(pair "asset_decode;sh_assets" "segment_mesh;sh_assets" "physics_solver;sh_physics" "audio;sh_audio"
-             "ui_script;sh_ui" "display;sh_game" "menu_backdrop;sh_game" "player_records;sh_game" "reticle;sh_assets"
+             "ui_script;sh_ui" "display;sh_game" "menu_backdrop;sh_game" "player_records;sh_game" "reticle;sh_assets" "water;sh_game"
              "level_script;sh_script")
   list(GET pair 0 name)
   list(GET pair 1 lib)

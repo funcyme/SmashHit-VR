@@ -23,6 +23,9 @@ Level::Level(GameIO& io, RoomContext& ctx, Scoring& scoring, phys::PhysicsEvents
     : rooms(std::move(defs)), campaign(is_campaign), io_(&io), ctx_(&ctx), scoring_(&scoring), events_(&events) {
     ctx.destroy_other = [this](phys::Entity& e) { destroy_entity(e); };
     ctx.create_powerup = [this](const std::string& type, phys::Vec3 pos, Obstacle& owner) { create_powerup(type, pos, owner); };
+    ctx.create_water = [this](phys::Vec3 pos, float hx, float hz, int cols, int rows, Obstacle& owner) {
+        create_water(pos, hx, hz, cols, rows, owner);
+    };
     ctx.level->get_property = [this](const std::string& k) { return get_property(k); };
     ctx.level->set_property = [this](const std::string& k, const std::string& v) { set_property(k, v); };
     ctx.level->add_laser = [this](phys::Vec3 from, phys::Vec3 dir) { add_laser(from, dir); };
@@ -32,6 +35,8 @@ Level::Level(GameIO& io, RoomContext& ctx, Scoring& scoring, phys::PhysicsEvents
     ctx.level->create_button = [this](phys::Vec3 p, std::vector<phys::Entity*>* list, const void* owner) {
         return create_button(p, list, owner);
     };
+    ctx.level->create_powerup = [this](const std::string& type, phys::Vec3 p, std::vector<phys::Entity*>* list,
+                                       const void* owner) { create_powerup(type, p, list, owner); };
     ctx.level->beat = [this](const script::ScriptRoom& r, float x) {  // Room::getBeat: two beats a second
         float t = io_->music_sync ? io_->music_location : static_cast<const Room&>(r).room_time(sim_time);
         t = t + x * time_scale;
@@ -48,10 +53,12 @@ Level::~Level() {
     while (!buttons.empty()) destroy_entity(*buttons.front());
     ctx_->destroy_other = nullptr;
     ctx_->create_powerup = nullptr;
+    ctx_->create_water = nullptr;
     ctx_->level->get_property = nullptr;
     ctx_->level->set_property = nullptr;
     ctx_->level->beat = nullptr;
     ctx_->level->create_button = nullptr;
+    ctx_->level->create_powerup = nullptr;
     ctx_->level->add_laser = nullptr;
     ctx_->level->smoke = nullptr;
 }
@@ -206,18 +213,31 @@ void Level::destroy_entity(phys::Entity& e) {
             break;
         }
     }
+    if (e.kind == phys::Entity::Kind::kWater) {
+        world.remove_entity(e);
+        for (size_t i = 0; i < waters.size(); ++i) {
+            if (waters[i].get() != &e) continue;
+            std::swap(waters[i], waters.back());  // the last entry takes the slot
+            waters.pop_back();
+            break;
+        }
+    }
 }
 
 void Level::create_powerup(const std::string& type, phys::Vec3 pos, Obstacle& owner) {
+    create_powerup(type, pos, &owner.entities, &owner);
+}
+
+void Level::create_powerup(const std::string& type, phys::Vec3 pos, std::vector<phys::Entity*>* owner_list,
+                           const void* owner) {
     powerups.push_back(std::make_unique<Powerup>());
     Powerup& p = *powerups.back();
     ctx_->world->add_entity(p);
     const int t = Powerup::type_id(type);
     if (t >= 0) p.set_type(t);
     p.position = pos, p.rotation = {0, 0, 0, 1};
-    p.near_despawn = &owner;  // Entity::setObstacle
-    p.obstacle_list = &owner.entities;
-    owner.entities.push_back(&p);
+    p.near_despawn = owner;  // Entity::setObstacle
+    if (owner_list) p.obstacle_list = owner_list, owner_list->push_back(&p);
 }
 
 void Level::activate_powerup(int type) {
@@ -236,6 +256,21 @@ void Level::pick_up(Powerup& p) {
     p.picked = true;
     if (p.type != Powerup::kBarrel) activate_powerup(p.type);
     else events_->explosion(nullptr, p.position, 20.0f);
+}
+
+void Level::create_water(phys::Vec3 pos, float hx, float hz, int cols, int rows, Obstacle& owner) {
+    waters.push_back(std::make_unique<Water>());
+    Water& w = *waters.back();
+    ctx_->world->add_entity(w);
+    w.position = pos, w.rotation = {0, 0, 0, 1};
+    w.init(hx, hz, cols, rows);
+    w.near_despawn = &owner;  // Entity::setObstacle
+    w.obstacle_list = &owner.entities;
+    owner.entities.push_back(&w);
+}
+
+void Level::update_water(Water& w) {
+    w.update(*ctx_->world, *events_, *ctx_->rng, time_scale, sim_time, io_->dt);
 }
 
 void Level::update_powerup(Powerup& p) {
@@ -434,7 +469,7 @@ void Level::shoot(phys::Vec3 direction, float ball_speed, bool armed) {
         b.shapes[0]->material.density = 10.0f;
     }
     const phys::Vec3 g = phys::level_gravity(&current->gravity, camera_roll);  // Level::getGravity
-    const float c = 0.01f;
+    const float c = 0.01f;  // Level::shoot's literal pool (100.0, 0.01, 0.4), read from the original .so
     phys::Vec3 v{ball_speed * (direction.x - g.x * c), ball_speed * (direction.y - g.y * c),
                  ball_speed * (direction.z - g.z * c)};
     if (speed > 0.0f) {  // minus the camera's own motion along +z
@@ -796,6 +831,7 @@ void Level::update() {
         if (e->kind == phys::Entity::Kind::kBody) static_cast<phys::RigidBody*>(e)->tick_age();  // Body::update
         else if (e->kind == phys::Entity::Kind::kPowerup) update_powerup(*static_cast<Powerup*>(e));
         else if (e->kind == phys::Entity::Kind::kButton) update_button(*static_cast<phys::ButtonEntity*>(e));
+        else if (e->kind == phys::Entity::Kind::kWater) update_water(*static_cast<Water*>(e));
         if (!e->near_despawn && camera.z < e->bounds_min.z - 25.0f) {
             destroy_entity(*e);
             --i;

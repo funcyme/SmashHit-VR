@@ -7,6 +7,7 @@
 #include "game/display.hpp"
 #include "game/level_def.hpp"
 #include "game/powerup.hpp"
+#include "game/water.hpp"
 #include "game/room.hpp"
 #include "game/scoring.hpp"
 #include "physics/debris.hpp"
@@ -88,6 +89,11 @@ public:
     void hit_something();  // Level::hitSomething: the crash (balls lost, shake, the streak, a spray of balls)
     // Room::createPowerUp / Level::create(1): a power-up of that type name at pos, owned by the obstacle.
     void create_powerup(const std::string& type, phys::Vec3 pos, Obstacle& owner);
+    void create_powerup(const std::string& type, phys::Vec3 pos, std::vector<phys::Entity*>* owner_list,
+                        const void* owner);  // mgPowerUp: the script's obstacle as (list, id)
+    // Level::create(3): a water sheet at pos with the segment's half extents and grid counts, owned by the obstacle.
+    void create_water(phys::Vec3 pos, float half_x, float half_z, int cols, int rows, Obstacle& owner);
+    void update_water(Water& w);  // Water::update
     void update_powerup(Powerup& p);    // Powerup::update
     void pick_up(Powerup& p);           // Powerup::pickUp
     void activate_powerup(int type);    // Level::activatePowerup: every timer 0, then the type's timer 7 s
@@ -142,6 +148,7 @@ public:
     phys::Debris* debris = nullptr;  // Level +0xcc: shifted by centerCamera / loopCamera (owned by the effects)
     std::vector<std::unique_ptr<Powerup>> powerups;  // +0x12c, in list order
     std::vector<std::unique_ptr<phys::ButtonEntity>> buttons;  // +0x1fc, in list order
+    std::vector<std::unique_ptr<Water>> waters;  // Level +0x140's array, in list order
     struct Laser {
         phys::Vec3 from, to;
     };
