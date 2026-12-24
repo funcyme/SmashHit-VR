@@ -94,8 +94,7 @@ struct Options {
     float pov = 0.0f;  // --pov: horizontal field of view in degrees (0 = the game's 90)
     bool mode_given = false, balls_given = false;
     bool room_given = false, checkpoint_given = false, mute = false, realtime = false, vr = true;
-    bool render_mode_given = false;  // an explicit --render-mode vr must not silently fall back to the window
-    bool help = false;               // --help / -h
+    bool help = false;  // --help / -h
     bool force_bosses = false;
     bool unlock = false;  // --unlock: every checkpoint selectable in the menu (records stay untouched)
     int width = 1280, height = 720;  // --size
@@ -172,7 +171,6 @@ bool parse_args(int argc, char** argv, Options& o) {
             if (render_mode == "vr") o.vr = true;
             else if (render_mode == "desktop") o.vr = false;
             else return false;
-            o.render_mode_given = true;
         } else if (a == "--launch-mode") {
             if (i + 1 >= argc) return false;
             const std::string m = argv[++i];
@@ -2498,11 +2496,8 @@ int run(const Options& opt) {
             std::string error;
             if (!xr->init(error)) {
                 std::fprintf(stderr, "OpenXR: %s\n", error.c_str());
-                // Only an explicit --render-mode vr is an error here. The default (double-clicked, or any
-                // other options without a render mode) plays in the window, as the README promises.
-                if (opt.render_mode_given) return 1;
-                std::fprintf(stderr, "no OpenXR runtime ready: playing in a window (use --render-mode desktop to skip VR)\n");
-                xr.reset();
+                if (!opt.launched_bare) return 1;
+                xr.reset();  // double-clicked with no headset ready: play in the window
             }
         }
         if (xr) {
@@ -2726,13 +2721,13 @@ void print_usage(const char* prog, FILE* out) {
     std::fprintf(out,
                  "usage: %s [options]\n"
                  "\nLaunch:\n"
-                 "  --launch-mode M launch mode: append (default when the Android APK is present) / vr / overwrite\n"
+                 "  --launch-mode M launch mode: append (default) / vr / overwrite\n"
                  "                  append (recommended): the VR build plus missing assets from Android - best vanilla experience\n"
                  "                  vr: only the VR build\n"
                  "                  overwrite: the VR shell with android gameplay - can be used to play custom segments from modded versions\n"
                  "  --apk-vr F      path for VR game build (default: game_vr.apk beside the program)\n"
                  "  --apk-android F path for Android game build (default: game_android.apk beside the program)\n"
-                 "  --render-mode M render mode: vr (default; a window when no OpenXR runtime is ready) or desktop\n"
+                 "  --render-mode M render mode: vr (default) or desktop\n"
                  "\nGameplay:\n"
                  "  --room N        skip the menu and start at campaign room N\n"
                  "  --checkpoint N  skip the menu and start at campaign checkpoint N (its first room, with its saved balls/streak; --balls overrides the balls; wins over --room)\n"

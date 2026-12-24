@@ -27,8 +27,10 @@ Steps:
    present the game starts in vr mode. `--unlock` makes every checkpoint selectable in the menu without
    changing the saved records.
 3. Optional: double-click **Add to Steam.bat** to add **Smash Hit VR** to Steam and SteamVR (see below).
-4. Start your VR software, then play **Smash Hit VR** from Steam, or double-click `SmashHit-VR.exe`. It starts in your
-   headset, or in a window if no VR runtime is ready.
+4. Start your VR software, then play **Smash Hit VR** from Steam, or double-click `SmashHit-VR.exe`. Started with no
+   arguments like that, it starts in your headset, or in a window if no VR runtime is ready. Started with options
+   from a terminal it defaults to VR and exits with an error if no VR runtime is ready, so add
+   `--render-mode desktop` to play in a window with options.
 
 Windows may show "Windows protected your PC" because the program isn't code-signed. To run it, choose **More info**,
 then **Run anyway**.
@@ -83,8 +85,10 @@ XWayland, and an OpenGL graphics driver. For VR, use SteamVR for Linux or anothe
    `./add-to-steam.sh --remove` to delete the artwork.
 4. Optional: run `./add-to-menu.sh` to add **Smash Hit VR** to your desktop's application menu. Right-click the entry
    for **Play in a window**. Run `./add-to-menu.sh --remove` to take it out.
-5. Start SteamVR, then play **Smash Hit VR** from Steam, or run `./SmashHit-VR`. As on Windows, it starts in your
-   headset, or in a window if no VR runtime is ready.
+5. Start SteamVR, then play **Smash Hit VR** from Steam, or run `./SmashHit-VR` with no arguments. As on Windows,
+   started with no arguments it starts in your headset, or in a window if no VR runtime is ready; started with
+   options it defaults to VR and exits with an error if no VR runtime is ready, so add `--render-mode desktop` to
+   play in a window with options.
 
 To always play in a window, run `./SmashHit-VR --render-mode desktop`. VR remains the default.
 
