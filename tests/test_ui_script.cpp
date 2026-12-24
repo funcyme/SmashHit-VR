@@ -164,6 +164,41 @@ end
     check(only_mout, "modal: a press elsewhere reaches only the modal box's outside");
 }
 
+// Overlapping boxes: the pointer inside both rects picks the one whose centre is nearest, not the first drawn
+// (the modded checkpoint rows overlap, and hovering cp8 used to highlight cp3).
+void test_overlapping_picking() {
+    Harness h;
+    h.files["ui/box.xml"] =
+        "<ui texture=\"t.png\"><rect coords=\"0 0 200 100\" cmd=\"hitA\"/></ui>";
+    h.files["ui/box2.xml"] =
+        "<ui texture=\"t.png\"><rect coords=\"0 0 200 100\" cmd=\"hitB\"/></ui>";
+    h.files["ui/main.lua"] = R"(
+function init()
+  a = mgCreateUi("box.xml")
+  mgSetPos(a, 0, 0)
+  b = mgCreateUi("box2.xml")
+  mgSetPos(b, 100, 0)
+end
+function draw()
+  mgDraw(a)
+  mgDraw(b)
+end
+)";
+    h.start("ui/main.lua");
+    // (180, 50) is inside a (0..200) and b (100..300); b's centre (200, 50) is nearest, so b selects even
+    // though a was drawn first and also contains the point.
+    h.frame(at(180, 50));
+    h.frame(at(180, 50, true, true));
+    h.frame(at(180, 50, true));
+    check(h.commands.size() == 1 && h.commands[0] == "hitB", "overlap: nearest centre wins over first drawn");
+    // (20, 50) is inside a only (b's rect starts at 100, minus the pick margin).
+    h.commands.clear();
+    h.frame(at(20, 50));
+    h.frame(at(20, 50, true, true));
+    h.frame(at(20, 50, true));
+    check(h.commands.size() == 1 && h.commands[0] == "hitA", "overlap: left box still picks at its own centre");
+}
+
 void test_drag() {
     Harness h;
     h.files["ui/main.lua"] = R"(
@@ -392,6 +427,7 @@ end
 
 int main() {
     test_picking();
+    test_overlapping_picking();
     test_drag();
     test_menu_turn();
     test_depth_picking();

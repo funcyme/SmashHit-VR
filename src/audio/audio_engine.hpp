@@ -30,6 +30,9 @@ public:
     // positional: the 16-voice pool on the room-effects mixer (Audio +0xd8 on +0xcc); else the dry 4-voice one (+0xdc
     // on +0xd0). A full pool drops its oldest voice.
     void play(std::shared_ptr<const Pcm> pcm, float volume, float pan, float pitch, bool positional);
+    // Drops every one-shot voice and loop (leaving a level for the menu: its glass and debris must not
+    // keep tinkling over the menu's music).
+    void stop_voices();
     // A looping channel: playing while it is set with a volume above 0; set every frame (QiAudioChannel +0x20/+0x28).
     void set_loop(int channel, std::shared_ptr<const Pcm> pcm, float volume, float pan);
     void stop_loop(int channel);

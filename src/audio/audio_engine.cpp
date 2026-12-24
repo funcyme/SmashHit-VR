@@ -62,6 +62,12 @@ void AudioEngine::play(std::shared_ptr<const Pcm> pcm, float volume, float pan, 
     unlock();
 }
 
+void AudioEngine::stop_voices() {
+    lock();
+    voices_[0].clear(), voices_[1].clear(), loops_.clear();
+    unlock();
+}
+
 void AudioEngine::set_room_effects(const RoomEffectParams& params) {
     auto next = std::make_unique<RoomEffects>(params);  // (about a megabyte: made outside the mixer's lock)
     lock();

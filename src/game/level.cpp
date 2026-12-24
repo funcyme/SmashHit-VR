@@ -119,8 +119,19 @@ std::unique_ptr<Room> Level::make_room(const RoomDef& def, float start) {
     return std::make_unique<Room>(*ctx_, def.type, def.params, start);
 }
 
+int Level::next_room_index() const {
+    const int last = static_cast<int>(rooms.size()) - 1;
+    if (room_index + 1 < static_cast<int>(rooms.size())) return room_index + 1;
+    // At the very last room: an endless level loops back to its first room instead of repeating the last
+    // one forever (the original clamped here too, but its campaign lists endless three times over).
+    if (rooms.empty() || rooms.back().type.find("endless") == std::string::npos) return last;
+    int index = room_index;
+    while (index > 0 && rooms[static_cast<size_t>(index - 1)].level == rooms[static_cast<size_t>(room_index)].level) --index;
+    return index;
+}
+
 void Level::load_next_room() {
-    const int index = std::min(room_index + 1, static_cast<int>(rooms.size()) - 1);
+    const int index = next_room_index();
     next = make_room(rooms[static_cast<size_t>(index)], current->length + current->start);
     log("setNextLevelMusic " + music_path(*next));
     next->def_index = index;
@@ -163,6 +174,7 @@ void Level::reset() {
     if (debris) debris->clear();
     events_->clear_particles();
     properties.set("egg", "0");
+    log("stopBossLoop");  // a restart/scroll must not leave the old room's boss loop playing over the new one
     current = make_room(rooms[static_cast<size_t>(room_index)], 0.0f);
     current->def_index = room_index;
     camera = {0, 1, 0};
@@ -801,7 +813,7 @@ void Level::update() {
             f2a4 = boss ? 1.0f : 0.0f;
             current.reset();
             current = std::move(next);
-            room_index = std::min(room_index + 1, static_cast<int>(rooms.size()) - 1);
+            room_index = current->def_index;
             enter_room(*current);
             // After a boss the level-music channel was stopped (or may never have been, on a long-range kill):
             // always restart the next room's track instead of swapping whatever was still "playing".

@@ -229,6 +229,23 @@ void test_menu_music_loop() {
     CHECK(loud > 0);
 }
 
+// stop_voices drops the one-shot voices and loops at once (the menu entry after a level).
+void test_stop_voices() {
+    AudioEngine e;
+    const int chunk = 441;
+    std::vector<std::int16_t> out(static_cast<size_t>(chunk) * 2);
+    e.play(constant_track(1.0f, 9000), 1.0f, 0.0f, 1.0f, false);
+    e.mix(out.data(), chunk * 4);
+    int loud = 0;
+    for (std::int16_t s : out) loud = std::max(loud, std::abs(static_cast<int>(s)));
+    CHECK(loud > 0);
+    e.stop_voices();
+    e.mix(out.data(), chunk * 4);
+    loud = 0;
+    for (std::int16_t s : out) loud = std::max(loud, std::abs(static_cast<int>(s)));
+    CHECK(loud == 0);
+}
+
 void test_soft_mix_clamps() {
     // Two loud tracks: the soft mix stays inside +-32767.
     LevelMusic m;
@@ -254,6 +271,7 @@ int main() {
     test_boss_loop();
     test_room_effects();
     test_flanger();
+    test_stop_voices();
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;

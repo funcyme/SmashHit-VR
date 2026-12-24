@@ -190,6 +190,7 @@ private:
     };
     std::vector<Delayed> delayed_;
     std::map<std::string, std::unique_ptr<BitmapFont>> fonts_;
+    std::map<std::string, double> db_;  // a modded build's knDb* counters (knInclude shares this script's state)
     std::vector<std::pair<float, float>> touches_;
     UiPointer pointer_;
     std::vector<UiBatch> batches_;

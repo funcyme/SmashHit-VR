@@ -116,6 +116,7 @@ public:
     float f14c = 0, f150 = 0;    // +0x14c, +0x150
     float time_scale = 1;        // +0x154
     float timers[12] = {};       // +0x158..+0x184 (+0x164 = slow motion)
+    int ball_sprite_cell = 0;    // the ball highlight's sprites.png cell (a modded sheet moves the ball: host-set)
     float f188 = 0;              // +0x188: the rapid-fire cooldown
     int burst = 0;               // +0x18c: shots in the current rapid-fire burst
     int f238 = -1, f23c = 0;     // +0x238, +0x23c (set by reset and handleInput; use unverified)
@@ -156,6 +157,7 @@ public:
     const GameIO& io() const { return *io_; }
 
 private:
+    int next_room_index() const;  // room_index + 1, looping the endless level instead of repeating the last room
     void log(std::string s) { io_->log.push_back(std::move(s)); }
     std::string music_path(const Room& room) const;
     std::unique_ptr<Room> make_room(const RoomDef& def, float start);

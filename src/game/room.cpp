@@ -291,7 +291,6 @@ float Room::create_segment(const std::string& name, float z) {
                 phys::Vec3 pos = power.as_vec3("pos");
                 pos.z = pos.z + z;
                 const std::string power_type = power.get("type");
-                if (power_type == "multiball" || power_type == "balls") continue;
                 // Into level space through the room body's pose (QiTransform3::toParentPoint).
                 if (ctx_->create_powerup)
                     ctx_->create_powerup(power_type, phys::qi_transform(body->position, body->rotation, pos), *room_obstacle);

@@ -162,6 +162,41 @@ void test_power_up() {
     check(script.stub_calls().count("mgPowerUp") == 0, "mgPowerUp is not a stub");
 }
 
+void test_multistar_kn() {
+    // A modded build's crystal: mgScore, then its knDb* achievement counter, then mgClear. The kn* calls must
+    // not error mid-tick, or the crystal never clears and its balls are never awarded.
+    Harness h;
+    h.level.time = 42.0f;
+    int clears = 0;
+    h.level.on_clear = [&clears](sh::script::ObstacleState&, const void*) { ++clears; };
+    h.level.read_asset = [&h](const std::string& path) -> std::optional<std::string> {
+        if (path == "shared.lua") return std::string("function broken() return true end\n");
+        if (path == "test") return h.chunk;
+        return std::string();
+    };
+    h.chunk =
+        "function tick()\n"
+        "  knInclude(\"shared.lua\")\n"
+        "  if broken() then\n"
+        "    mgScore(10, 0, 0, 0)\n"
+        "    knDbSet(\"acCheck.multiStar\", tonumber(knDbGet(\"acCheck.multiStar\")) + 1)\n"
+        "    mgClear()\n"
+        "  end\n"
+        "end\n";
+    sh::script::ScriptObstacle ob;
+    ob.id = &ob;
+    ob.state = &h.state;
+    sh::script::LevelScript script(h.rng, {}, false, 0, &h.level, ob);
+    if (!script.load("test", h.level.read_asset, false)) {
+        check(false, "multistar script loads");
+        return;
+    }
+    script.tick(0);
+    check(h.state.score == 10, "multistar crystal scores its balls");
+    check(h.state.cleared == 42.0f && clears == 1, "multistar crystal clears after the knDb* counter");
+    check(h.level.db["acCheck.multiStar"] == 1.0, "knDb* counter kept the broken multistar");
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +205,7 @@ int main() {
     test_no_draw_no_decals();
     test_button_up();
     test_power_up();
+    test_multistar_kn();
     if (g_failures) std::printf("%d FAILED\n", g_failures);
     return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

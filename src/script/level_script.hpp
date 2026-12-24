@@ -55,6 +55,12 @@ struct BodyDecal {
     float size[2] = {1, 1};          // half size
     phys::Vec3 pos{0, 0, 0};         // world position (body frame at draw time)
     phys::Quat rot{0, 0, 0, 1};      // world orientation (body frame at draw time)
+    // The original resolves the decal against the body's pose in its render (mgBodyDecal adds the sprite there);
+    // ours is recorded at update time, so the renderer re-resolves from these while the body lives. The snapshot
+    // above (pos/rot) is the fallback for a body that has left the level.
+    const phys::RigidBody* body = nullptr;
+    phys::Vec3 local_pos{0, 0, 0};
+    phys::Quat local_rot{0, 0, 0, 1};
 };
 
 // An obstacle's streak state (Obstacle +0xb0..+0xc4): mgScore and mgClear write it, the game reads it.
@@ -94,6 +100,8 @@ struct ScriptLevel {
     phys::Vec3 camera_position{0, 0, 0};     // Level +0xec
     // mgClear on an obstacle with a score: the game's streak and score update (Level::streakInc, addScore).
     std::function<void(ObstacleState& state, const void* obstacle)> on_clear;
+    // A modded build's knDbGet/knDbSet counters (its achievement checks), shared by the level's scripts.
+    std::map<std::string, double> db;
     std::vector<SoundEvent> sound_events;
     std::vector<std::string> ui_commands;    // Script::handleCommand on the UI script (later)
     // Game::getProperty / setProperty ("bag.key"): mgGet / mgSet. Unset: mgGet returns "".

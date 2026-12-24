@@ -5,6 +5,7 @@
 
 #include "assets/apk_archive.hpp"
 #include "assets/asset_pack.hpp"
+#include "modded/modded_mesh.hpp"
 #include "audio/audio_engine.hpp"
 #include "assets/segment_mesh.hpp"
 #include "common/paths.hpp"
@@ -15,6 +16,7 @@
 #include "game/level_def.hpp"
 #include "game/player_records.hpp"
 #include "game/render_level.hpp"
+#include "modded/modded.hpp"
 #include "play/reticle.hpp"
 #include "play/xr.hpp"
 #include "ui/ui_script.hpp"
@@ -85,12 +87,15 @@ void main(void)
 )";
 
 struct Options {
-    fs::path apk;
+    fs::path apk_vr, apk_android;  // --apk-vr / --apk-android (defaults: game_vr.apk / game_android.apk by the program)
+    LaunchMode launch_mode = LaunchMode::kAppend;
+    bool launch_mode_given = false;
     int room = 0, checkpoint = 0, mode = 1, balls = 25, frames = 0, autofire = 0;
     float pov = 0.0f;  // --pov: horizontal field of view in degrees (0 = the game's 90)
     bool mode_given = false, balls_given = false;
     bool room_given = false, checkpoint_given = false, mute = false, realtime = false, vr = true;
     bool force_bosses = false;
+    bool unlock = false;  // --unlock: every checkpoint selectable in the menu (records stay untouched)
     int width = 1280, height = 720;  // --size
     bool no_hud = false;             // --no-hud
     fs::path export_art;             // --export-art DIR
@@ -107,20 +112,14 @@ struct Options {
     std::vector<Hold> holds;     // --hold FROM:TO: the pointer held at the window's centre over these frames
     std::vector<Hold> powerups;  // --powerup F:TYPE: Level::activatePowerup on frame F (from, to = the type)
     std::vector<int> backs;     // --back: the game's back key on these frames
-    bool launched_bare = false;  // started with no arguments (double-clicked): game.apk beside the program, VR if it can
+    std::vector<int> saves;     // --save-checkpoint: Ctrl+S on these frames
+    bool launched_bare = false;  // started with no arguments (double-clicked): the APKs beside the program, VR if it can
 };
 
 bool parse_args(int argc, char** argv, Options& o) {
-    if (argc < 2) {
-        // Double-clicked: the APK named game.apk next to the program, in VR when a headset is ready, else in a window.
-        const char* base = SDL_GetBasePath();
-        o.apk = std::filesystem::path(base ? base : "") / "game.apk";
-        o.vr = true;
-        o.launched_bare = true;
-        return true;
-    }
-    o.apk = argv[1];
-    for (int i = 2; i < argc; ++i) {
+    o.launched_bare = argc < 2;
+    o.vr = true;
+    for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next_int = [&](int& v) {
             if (i + 1 >= argc) return false;
@@ -147,6 +146,8 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.balls_given = true;
         } else if (a == "--force-bosses") {
             o.force_bosses = true;
+        } else if (a == "--unlock") {
+            o.unlock = true;
         } else if (a == "--frames") {
             if (!next_int(o.frames)) return false;
         } else if (a == "--autofire") {
@@ -157,12 +158,28 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.realtime = true;
         } else if (a == "--render-mode") {
             if (i + 1 >= argc) return false;
-            const std::string launch_mode = argv[++i];
-            if (launch_mode == "vr") o.vr = true;
-            else if (launch_mode == "desktop") o.vr = false;
+            const std::string render_mode = argv[++i];
+            if (render_mode == "vr") o.vr = true;
+            else if (render_mode == "desktop") o.vr = false;
             else return false;
+        } else if (a == "--launch-mode") {
+            if (i + 1 >= argc) return false;
+            const std::string m = argv[++i];
+            if (m == "append") o.launch_mode = LaunchMode::kAppend;
+            else if (m == "vr") o.launch_mode = LaunchMode::kVr;
+            else if (m == "overwrite") o.launch_mode = LaunchMode::kOverwrite;
+            else return false;
+            o.launch_mode_given = true;
+        } else if (a == "--apk-vr") {
+            if (i + 1 >= argc) return false;
+            o.apk_vr = argv[++i];
+        } else if (a == "--apk-android") {
+            if (i + 1 >= argc) return false;
+            o.apk_android = argv[++i];
         } else if (a == "--back" && i + 1 < argc) {
             o.backs.push_back(std::atoi(argv[++i]));
+        } else if (a == "--save-checkpoint" && i + 1 < argc) {
+            o.saves.push_back(std::atoi(argv[++i]));
         } else if (a == "--click" && i + 1 < argc) {
             Options::Click c{};
             if (std::sscanf(argv[++i], "%d:%f:%f", &c.frame, &c.x, &c.y) != 3) return false;
@@ -181,10 +198,25 @@ bool parse_args(int argc, char** argv, Options& o) {
             o.no_hud = true;
         } else if (a == "--export-art" && i + 1 < argc) {
             o.export_art = argv[++i];
+        } else if (!a.empty() && a[0] != '-' && o.apk_vr.empty()) {
+            o.apk_vr = a;  // a bare positional path is the VR build
         } else {
             return false;
         }
     }
+    // The defaults live beside the program: game_vr.apk, and game_android.apk for the append/overwrite layering.
+    // Without an explicit --launch-mode the game appends when the Android build is there, and is the VR build
+    // alone (vr) when only game_vr.apk was found.
+    const char* base = SDL_GetBasePath();
+    const fs::path dir = base ? fs::path(base) : fs::path();
+    if (o.apk_vr.empty()) o.apk_vr = dir / "game_vr.apk";
+    if (o.apk_android.empty()) o.apk_android = dir / "game_android.apk";
+    if (!o.launch_mode_given) {
+        std::error_code ec;
+        o.launch_mode = fs::exists(o.apk_android, ec) ? LaunchMode::kAppend : LaunchMode::kVr;
+    }
+    if (o.launch_mode == LaunchMode::kVr) o.apk_android.clear();
+    if (o.mode == 4 || o.mode == 5) o.mode = 1;  // versus/coop have no port of their own: they play classic
     return true;
 }
 
@@ -192,7 +224,7 @@ bool parse_args(int argc, char** argv, Options& o) {
 std::optional<std::string> read_asset(const AssetPack& pack, const std::string& path) {
     try {
         if (path.rfind("segments/", 0) == 0 && path.size() > 4 && path.compare(path.size() - 4, 4, ".xml") == 0) {
-            if (!pack.contains(path + ".gz")) return std::nullopt;
+            if (!pack.contains(path + ".gz") && !pack.contains(path)) return std::nullopt;  // plain in modded builds
             return pack.read_segment_xml(path);
         }
         if (!pack.contains(path)) return std::nullopt;
@@ -286,10 +318,12 @@ public:
             engine_.boss_stop();
         }
     }
+    void stop_voices() { engine_.stop_voices(); }
+
     // Hands decoded tracks to the streams once they are ready.
     void poll() {
         auto ready = [](const auto& f) { return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
-        if (ready(pending_next_)) {
+        if (!background_ && ready(pending_next_)) {  // a level track queued just before the menu must not enter its music
             engine_.music_set_next(pending_next_.get());
             pending_next_ = {};
         }
@@ -428,13 +462,22 @@ public:
     // (and so destroyed) after level_. Found on Linux, where that write into freed memory crashed on quit.
     ~Game() { level_.reset(); }
 
-    Game(const AssetPack& pack, const Options& opt) : pack_(pack), audio_(pack), effects_(world_, rng_), display_(rng_) {
+    Game(const AssetPack& pack, const Options& opt)
+        : pack_(pack), audio_(pack), effects_(world_, rng_), display_(rng_), launch_mode_(opt.launch_mode) {
         auto read = [this](const std::string& path) { return read_asset(pack_, path); };
         // Level::loadLevel keeps boss rooms only in expert mode (2), unless --force-bosses overrides that rule.
         force_bosses_ = opt.force_bosses;
+        unlock_ = opt.unlock;
         campaign_bosses_ = force_bosses_ || opt.mode == 2;
         const game::Campaign campaign = game::load_campaign(read, 0, campaign_bosses_);
         if (!campaign.ok || campaign.rooms.empty()) throw std::runtime_error("could not load the campaign (game.xml)");
+        for (const game::RoomDef& room : campaign.rooms) level_count_ = std::max(level_count_, room.level + 1);
+        // game.levelcount is the menu's button count, not the campaign's: the builds ship button1..N.xml
+        // (start, one per numbered checkpoint, and the single endless button the endless levels collapse
+        // into), so N is levels-2 (13 for vanilla's 15 levels, 86 for 5+'s 88, 23 for MOD2's 25).
+        int buttons = 0;
+        while (pack_.contains("menu/button" + std::to_string(buttons + 1) + ".xml")) ++buttons;
+        if (buttons > 0) level_count_ = buttons;
         materials_.load_xml(read("materials.xml").value_or(""));
         templates_.load_xml(read("templates.xml").value_or(""));
         level_script_.world = &world_;
@@ -444,7 +487,17 @@ public:
         ctx_.templates = &templates_, ctx_.scoring = &scoring_;
         scoring_.balls = opt.balls, scoring_.player_mode = opt.mode;
         pov_ = opt.pov;
-        level_script_.on_clear = [this](script::ObstacleState& s, const void* o) { scoring_.clear(s, o, level_script_); };
+        crystal_doubler_ = launch_mode_ != LaunchMode::kAppend && pack_.contains("powerup/main.lua") &&
+                           modded::crystal_doubler(read_asset(pack_, "powerup/main.lua").value_or(""));
+        level_script_.on_clear = [this](script::ObstacleState& s, const void* o) {
+            const int gained = s.score;
+            scoring_.clear(s, o, level_script_);
+            // The modded crystal doubler (powerup/main.lua, customPu = 2): while its homing timer runs, a
+            // pickup's balls are gained twice more (its HUD script would knLevelAddScore(gained * 2) a frame
+            // later; the VR HUD shell stays, so the host pays it here).
+            if (crystal_doubler_ && gained > 0 && level_->timers[game::Powerup::kHoming] > 0.0f)
+                scoring_.add_score(2 * gained, level_script_);
+        };
         io_.state = 3, io_.menu_fade = 0, io_.high_score = 1;
         effects_.banks.load([&pack](const std::string& p) { return pack.contains(p); });
         if (opt.mute) {
@@ -457,6 +510,9 @@ public:
             std::fprintf(stderr, "no audio device (%s); playing without sound\n", SDL_GetError());
         }
         level_ = std::make_unique<game::Level>(io_, ctx_, scoring_, effects_, campaign.rooms, true);
+        // A modded build's sprite sheet puts its custom power-up in cell 0 and the ball in cell 2 (append
+        // keeps the VR sheet, so only overwrite and a lone modded primary take the modded cell).
+        if (launch_mode_ != LaunchMode::kAppend && pack_.contains("powerup/main.lua")) level_->ball_sprite_cell = 2;
         level_->display = &display_;
         level_->debris = &effects_.debris;
         effects_.attach(*level_);
@@ -506,8 +562,8 @@ public:
             if (in && !records_.parse(text.str())) std::fprintf(stderr, "could not read %s\n", records_path_.string().c_str());
         }
         // The menu starts in the saved mode unless --gamemode is given (--room runs keep --gamemode's default, 1).
-        if (opt.mode_given) records_.current_mode = std::clamp(opt.mode, 0, 3);
-        scoring_.player_mode = direct_ ? std::clamp(opt.mode, 0, 3) : records_.current_mode;
+        if (opt.mode_given) records_.current_mode = std::clamp(opt.mode, 0, 5);
+        scoring_.player_mode = direct_ ? std::clamp(opt.mode, 0, 5) : records_.current_mode;
         // A --checkpoint start takes the balls and streak saved for that checkpoint (Player::loadCheckpoint, as
         // start_level does) unless --balls was given; a checkpoint that was never reached saved 0 balls, and an
         // unattended run keeps no records at all, so both keep the --balls default instead of starting empty.
@@ -609,6 +665,7 @@ public:
     std::string ui_property(const std::string& k) const {
         if (k == "audio.musicEnabled") return records_.music;
         if (k == "audio.soundEnabled") return records_.sound;
+        if (k == "game.levelcount") return std::to_string(level_count_);  // the menu's one button per checkpoint
         std::string v = level_->get_property(k);
         if (!v.empty()) return v;
         if (k.rfind("stats.", 0) == 0) return records_.stats[scoring_.player_mode].get(k.substr(6));
@@ -627,12 +684,17 @@ public:
         ui::UiEnv env;
         env.read_text = [this](const std::string& p) {
             std::optional<std::string> text = read_asset(pack_, p);
+            if (!text) return text;
             // Ours: this build's menu has the mode menu but leaves its button undrawn, so turn the button back on.
-            if (text && p == "menu/main.lua") {
+            if (p == "menu/main.lua") {
                 const std::string off = "--mgDraw(modeButton)";
                 const size_t at = text->find(off);
                 if (at != std::string::npos) text->erase(at, 2);
             }
+            // A modded campaign's adjustments (src/modded/modded.cpp); vanilla (13 buttons, 15 campaign
+            // levels with the three endless repeats) keeps the arc.
+            modded::patch_ui_script(p, *text, launch_mode_ == LaunchMode::kOverwrite,
+                                    !vr_ && (level_count_ > 15 || pack_.contains("menu/button14.xml")));
             return text;
         };
         env.texture_size = [this](const std::string& p, int& w, int& h) {
@@ -660,7 +722,12 @@ public:
         env.high_score = [this](int checkpoint) {
             const int mode = scoring_.player_mode;
             if (checkpoint < 0) return std::pair<int, int>{records_.best_score[std::clamp(mode, 0, 3)], 0};
-            return records_.high_score(mode, checkpoint);
+            if (mode == 3) return std::pair<int, int>{0, 0};  // zen has no checkpoints: its menu keeps only start
+            const auto saved = records_.high_score(mode, checkpoint);
+            // --unlock: an unreached checkpoint reads as reached with the 25 balls it would start with
+            // (the play dialog shows them), records untouched; a reached one keeps its saved pair.
+            if (unlock_ && checkpoint >= 1 && saved.first <= 0) return std::pair<int, int>{25, 0};
+            return saved;
         };
         env.play_sound = [this](const std::string& path, float volume, float pitch) {
             if (effects_.out) audio_.play(path, volume, 0.0f, pitch, false);
@@ -735,7 +802,8 @@ public:
             // music, and "newmode" to the menu script when the mode changed.
             const std::string name = arg.substr(0, arg.find(' '));
             const int before = scoring_.player_mode;
-            scoring_.player_mode = name == "training" ? 0 : name == "zen" ? 3 : name == "expert" ? 2 : 1;
+            scoring_.player_mode = name == "training" ? 0 : name == "zen" ? 3 : name == "expert" ? 2
+                                   : 1;  // versus/coop (and anything else) play classic here
             records_.current_mode = scoring_.player_mode;
             play_menu_music();
             if (scoring_.player_mode != before) {
@@ -789,6 +857,7 @@ public:
     void enter_state(int s) {
         io_.state = s;
         if (s == 1) {
+            if (effects_.out) audio_.stop_voices();  // the level's sounds (a just-broken glass's shards) stop here
             if (menu_) menu_->handle_command("activate");
             // No mouse-look in the menu: off for good (recentred, as a G switch back does), not just suspended.
             if (mouse_look_) mouse_look_ = false, mouse_yaw_ = mouse_pitch_ = 0.0f, io_.camera_rotation = mouse_look_quat();
@@ -848,6 +917,9 @@ public:
         int balls = 25, streak = 0;
         if (!own_level)
             records_.load_checkpoint(scoring_.player_mode, rooms[static_cast<size_t>(level_->room_index)].level, balls, streak);
+        // --unlock reads every checkpoint as reached, including ones with no record: those start with the
+        // default 25 balls (and no streak) instead of the empty save's 0.
+        if (unlock_ && balls <= 0) balls = 25, streak = 0;
         scoring_.balls = balls, scoring_.streak = streak;
         io_.properties["paused"] = "0";
         io_.paused = false;
@@ -887,6 +959,15 @@ public:
             if (mouse_look_) mouse_look_suspended_ = !mouse_look_suspended_;
             hud_->handle_command("back");
         }
+    }
+    // Q: straight to the menu, without Esc's pause menu in between (the state fade and enter_state(1) clear
+    // any pause on their own). With --room/--checkpoint there is no menu, so it quits like back().
+    void to_menu() {
+        if (direct_) {
+            quit_ = true;
+            return;
+        }
+        if (state_ == 3) game_command("game.menu");
     }
     bool quit_requested() const { return quit_; }
     // The vibration asked for since the last call (0 none).
@@ -1170,6 +1251,16 @@ public:
     bool game_over() const { return level_->game_over; }
     bool direct() const { return direct_; }
     bool level_loaded() const { return level_loaded_; }
+
+    // Ctrl+S: save the current checkpoint with the current balls/streak (as reaching a checkpoint does) and
+    // show the HUD's checkpoint message, saved icon included while the saved balls are the current ones.
+    void save_checkpoint() {
+        if (state_ != 3 || !level_->campaign || level_->rooms.empty()) return;
+        const int checkpoint = level_->rooms[static_cast<size_t>(level_->room_index)].level;
+        records_.report_checkpoint(scoring_.player_mode, checkpoint, scoring_.balls, scoring_.streak);
+        save_records();
+        if (hud_) hud_->handle_command("checkpoint " + std::to_string(checkpoint));
+    }
 
     // Restart at the first room of the room's current checkpoint (level).
     void restart_checkpoint() {
@@ -1496,7 +1587,7 @@ public:
         auto it = ui_textures_.find(path);
         if (it == ui_textures_.end()) {
             UiTexture t;
-            if (!path.empty() && pack_.contains(path + ".mtx")) {
+            if (!path.empty() && (pack_.contains(path + ".mtx") || pack_.contains(path))) {
                 try {
                     const Image img = pack_.read_texture(path);
                     t.tex = upload_texture(img), t.w = img.width * 2, t.h = img.height * 2;
@@ -2070,7 +2161,7 @@ private:
         GpuMesh g;
         if (pack_.contains(path)) {
             try {
-                const SegmentMesh m = parse_segment_mesh(pack_.read_mesh(path));
+                const SegmentMesh m = parse_segment_mesh_any(pack_.read_mesh(path));
                 gl::GenBuffers(1, &g.vbo);
                 gl::BindBuffer(gl::ARRAY_BUFFER, g.vbo);
                 gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(m.vertices.size() * sizeof(MeshVertex)),
@@ -2130,7 +2221,7 @@ private:
         if (!menu_mesh_.index_count) {
             if (menu_mesh_.vbo || !pack_.contains(game::kMenuMeshPath)) return;  // tried before / missing
             try {
-                const SegmentMesh m = parse_segment_mesh(pack_.read_mesh(game::kMenuMeshPath));
+                const SegmentMesh m = parse_segment_mesh_any(pack_.read_mesh(game::kMenuMeshPath));
                 const std::vector<std::uint16_t> tris = game::menu_triangles(m);
                 gl::GenBuffers(1, &menu_mesh_.vbo);
                 gl::BindBuffer(gl::ARRAY_BUFFER, menu_mesh_.vbo);
@@ -2222,6 +2313,8 @@ private:
     bool music_sync_allowed_ = false;  // real-time play with sound
     bool campaign_bosses_ = false;  // the room list includes boss rooms (expert mode)
     bool force_bosses_ = false;     // --force-bosses keeps boss rooms in every game mode
+    bool unlock_ = false;           // --unlock: every checkpoint reads as reached in the menu
+    bool crystal_doubler_ = false;  // a modded custom power-up (powerup/main.lua): pickups pay double while homing runs
     std::vector<ui::UiBatch> ui_world_, ui_menu_, ui_hud_;  // this frame's UI batches
     bool no_hud_ = false;        // --no-hud
     bool vr_ = false;            // --render-mode vr: the headset gives the head, the aim and the GUI pointer
@@ -2243,6 +2336,8 @@ private:
     int state_ = 1, requested_ = 1, load_steps_ = 0;
     float state_fade_ = 0, menu_t_ = 0, menu_trans_ = 0;  // Menu +0x39c, +0x3a0 ("menutransition")
     std::string level_name_ = "0";                        // Game +0x168: the level.start argument
+    int level_count_ = 0;                                 // menu checkpoint buttons (game.levelcount), endless collapsed into one
+    LaunchMode launch_mode_ = LaunchMode::kVr;            // the pack's layering (the overwrite menu patches)
     bool touch_held_ = false;  // the input's state in the last step
     bool level_loaded_ = false, direct_ = false, restart_level_ = false, quit_ = false, own_rooms_ = false;
     game::PlayerRecords records_;
@@ -2335,7 +2430,10 @@ bool save_screenshot(const fs::path& out, int width, int height, const Options& 
 }
 
 int run(const Options& opt) {
-    const AssetPack pack(opt.apk);
+    // The launch mode layers the Android build under (append) or over the VR gameplay (overwrite) in flight.
+    const AssetPack pack = opt.launch_mode == LaunchMode::kVr || opt.apk_android.empty()
+                               ? AssetPack(opt.apk_vr)
+                               : AssetPack(opt.apk_vr, opt.apk_android, opt.launch_mode == LaunchMode::kOverwrite);
 #if !defined(_WIN32)
     // OpenXR on Linux takes the GL context through GLX, which needs an X11 window (XWayland on a Wayland desktop).
     // SDL_VIDEO_DRIVER in the environment still wins.
@@ -2396,6 +2494,7 @@ int run(const Options& opt) {
                 if (e.type == SDL_EVENT_QUIT) running = false;
                 if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                     if (e.key.key == SDLK_ESCAPE) game.back();
+                    if (e.key.key == SDLK_Q) game.to_menu();  // Q: straight to the menu, no pause menu
                     if (e.key.key == SDLK_G) {
                         if (xr) {
                             game.next_aim();
@@ -2405,7 +2504,8 @@ int run(const Options& opt) {
                             look_warp_pending = look_on = game.mouse_look();  // the lock warps the cursor to the centre: drop that motion
                         }
                     }
-                    if (e.key.key == SDLK_S) pause = true;
+                    if (e.key.key == SDLK_S && (e.key.mod & SDL_KMOD_CTRL) != 0) game.save_checkpoint();  // Ctrl+S
+                    else if (e.key.key == SDLK_S) pause = true;
                     if (e.key.key == SDLK_R && game.level_loaded()) {
                         if ((e.key.mod & SDL_KMOD_SHIFT) != 0) game.restart_room();
                         else game.restart_checkpoint();
@@ -2444,6 +2544,8 @@ int run(const Options& opt) {
             }
             for (int f : opt.backs)
                 if (frames == f) game.back();
+            for (int f : opt.saves)
+                if (frames == f) game.save_checkpoint();
             int w = 0, h = 0;
             SDL_GetWindowSizeInPixels(window, &w, &h);
             int lw = 0, lh = 0;
@@ -2591,16 +2693,23 @@ int run(const Options& opt) {
 
 void print_usage(const char* prog, FILE* out) {
     std::fprintf(out,
-                 "usage: %s <game.apk> [options]\n"
+                 "usage: %s [options]\n"
                  "\nLaunch:\n"
+                 "  --launch-mode M launch mode: append (default) / vr / overwrite\n"
+                 "                  append (recommended): the VR build plus missing assets from Android - best vanilla experience\n"
+                 "                  vr: only the VR build\n"
+                 "                  overwrite: the VR shell with android gameplay - can be used to play custom segments from modded versions\n"
+                 "  --apk-vr F      path for VR game build (default: game_vr.apk beside the program)\n"
+                 "  --apk-android F path for Android game build (default: game_android.apk beside the program)\n"
                  "  --render-mode M render mode: vr (default) or desktop\n"
                  "\nGameplay:\n"
                  "  --room N        skip the menu and start at campaign room N\n"
                  "  --checkpoint N  skip the menu and start at campaign checkpoint N (its first room, with its saved balls/streak; --balls overrides the balls; wins over --room)\n"
                  "  --balls B       starting balls (default 25)\n"
                  "  --force-bosses  include boss rooms in the campaign regardless of game mode\n"
+                 "  --unlock        make every checkpoint selectable in the menu (the records on disk stay untouched)\n"
                  "  --pov N         desktop mode only: horizontal field of view in degrees (default 90); 90 - PC optimized, 60 - Mobile experience\n"
-                 "  --gamemode M    game mode: 0 training, 1 classic (default), 2 mayhem, 3 zen\n"
+                 "  --gamemode M    game mode: 0 training, 1 classic (default), 2 mayhem, 3 zen (4 versus and 5 coop play classic)\n"
                  "  --size WxH      window size in pixels (default 1280x720)\n"
                  "\nDebugging and testing:\n"
                  "  --mute          no sound\n"
@@ -2613,10 +2722,11 @@ void print_usage(const char* prog, FILE* out) {
                  "  --hold F:T      hold the pointer at the window centre from frame F to T\n"
                  "  --powerup F:T   activate power-up type T on frame F\n"
                  "  --back F        the game's back key (Esc) on frame F (repeatable)\n"
+                 "  --save-checkpoint F  Ctrl+S (save the current checkpoint) on frame F (repeatable)\n"
                  "  --no-hud        do not draw the in-level HUD (ball counter)\n"
                  "\nOther:\n"
                  "  --help          show this help, then exit\n"
-                 "       %s <game.apk> --export-art DIR\n"
+                 "       %s --apk-vr F --export-art DIR\n"
                  "                  write the game's logo and app icon from the APK to DIR, then exit\n",
                  prog, prog);
 }
@@ -2665,14 +2775,22 @@ int main(int argc, char** argv) {
             return 2;
         }
         try {
-            return export_art(opt.apk, opt.export_art);
+            return export_art(opt.apk_vr, opt.export_art);
         } catch (const std::exception& ex) {
             std::fprintf(stderr, "error: %s\n", ex.what());
             return 1;
         }
     }
-    if (opt.launched_bare && !std::filesystem::exists(opt.apk)) {
-        report("Put your own Smash Hit Gear VR APK in this folder and name it game.apk:\n\n" + opt.apk.parent_path().string());
+    if (opt.launched_bare && !std::filesystem::exists(opt.apk_vr)) {
+        report("Put your own Smash Hit Gear VR APK in this folder and name it game_vr.apk:\n\n" + opt.apk_vr.parent_path().string() +
+               "\n\nAn Android APK named game_android.apk in the same folder is layered on top in append mode (the default), "
+               "so the VR build gets the assets it lacks in flight.");
+        return 1;
+    }
+    if (opt.launch_mode != LaunchMode::kVr && !std::filesystem::exists(opt.apk_android)) {
+        report(std::string("the Android APK for ") + (opt.launch_mode == LaunchMode::kOverwrite ? "overwrite" : "append") +
+               " mode was not found:\n\n" + opt.apk_android.string() +
+               "\n\nPut it beside the program as game_android.apk, pass --apk-android, or use --launch-mode vr.");
         return 1;
     }
     try {

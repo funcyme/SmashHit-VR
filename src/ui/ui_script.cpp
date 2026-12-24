@@ -1,11 +1,14 @@
 #include "ui/ui_script.hpp"
 
+#include "modded/kn_bindings.hpp"
+
 #include <pugixml.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 
 namespace sh::ui {
@@ -483,11 +486,13 @@ void UiScript::draw_ui(Visual& v, const float color[4]) {
         bool highlight = r.radio && !v.selected_texture.empty();
         if (hit && box_enabled) {
             if (takes_input) {
-                // boxDistance: how far the pointer is outside the rect (0 inside); the closest rect is the candidate.
-                const float ex = std::max({p0[0] - pointer_.x, 0.0f, pointer_.x - p1[0]});
-                const float ey = std::max({p0[1] - pointer_.y, 0.0f, pointer_.y - p1[1]});
-                const float dist = std::sqrt(ex * ex + ey * ey);
-                if (dist < gui_.best_distance) gui_.best_distance = dist, gui_.candidate = &r;
+                // The candidate is the hit rect whose centre is nearest the pointer: overlapping rects (the
+                // modded menu's checkpoint rows overlap) all contain the pointer, so an outside-distance tie
+                // would keep the first drawn instead of the one under the cursor. <= lets the later-drawn
+                // (visually on top) rect win an exact tie.
+                const float dx = pointer_.x - (p0[0] + p1[0]) * 0.5f, dy = pointer_.y - (p0[1] + p1[1]) * 0.5f;
+                const float dist = dx * dx + dy * dy;
+                if (dist <= gui_.best_distance) gui_.best_distance = dist, gui_.candidate = &r;
             }
             if (gui_.hover == &r) highlight = true;
         }
@@ -932,6 +937,7 @@ void UiScript::register_bindings() {
         r.add_string(v ? v->selection : std::string());
     });
     // Menu::getSegmentPos(checkpoint) in GUI coordinates: the layout the menu script computes for itself.
+    register_kn_ui_bindings(host_, env_, db_);  // a modded build's kn* natives (src/modded/kn_bindings)
     reg("mgGetCheckpointPos", [](const ScriptArgs& a, ScriptRet& r) {
         const int i = a.as_int(0) + 1;
         r.add_float(static_cast<float>((i % 7) * 250 + 220));

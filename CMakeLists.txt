@@ -40,6 +40,7 @@ add_library(sh_assets
   src/assets/apk_archive.cpp
   src/assets/asset_decode.cpp
   src/assets/asset_pack.cpp
+  src/modded/modded_mesh.cpp
   src/assets/segment_def.cpp
   src/assets/segment_mesh.cpp
   src/assets/stb_impl.cpp
@@ -78,6 +79,7 @@ target_include_directories(sh_physics PUBLIC src)
 
 # Script layer: the Lua host (the original's QiScript) and the mg* bindings.
 add_library(sh_script
+  src/modded/kn_bindings.cpp
   src/script/level_script.cpp
   src/script/material_table.cpp
   src/script/script_host.cpp
@@ -127,7 +129,7 @@ if(MSVC)
   set_source_files_properties(src/audio/stb_vorbis_impl.cpp PROPERTIES COMPILE_OPTIONS /w)
 endif()
 
-add_executable(sh_play tools/play/main.cpp tools/play/xr.cpp)
+add_executable(sh_play tools/play/main.cpp src/modded/modded.cpp tools/play/xr.cpp)
 target_include_directories(sh_play PRIVATE tools)
 target_link_libraries(sh_play PRIVATE sh_assets sh_render sh_game sh_audio sh_ui SDL3::SDL3 OpenXR::openxr_loader)
 if(WIN32)
