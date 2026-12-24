@@ -122,24 +122,18 @@ bool parse_args(int argc, char** argv, Options& o) {
     o.vr = true;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        // Strict integers: the whole token must be a number in range, so "--room abc" or "--balls -5" is a
-        // usage error instead of silently starting at room 0 with a negative ball count.
-        auto next_int = [&](int& v, int lo, int hi) {
+        auto next_int = [&](int& v) {
             if (i + 1 >= argc) return false;
-            const char* text = argv[++i];
-            char* end = nullptr;
-            const long parsed = std::strtol(text, &end, 10);
-            if (end == text || *end != '\0' || parsed < lo || parsed > hi) return false;
-            v = int(parsed);
+            v = std::atoi(argv[++i]);
             return true;
         };
         if (a == "--help" || a == "-h") {
             o.help = true;
         } else if (a == "--room") {
-            if (!next_int(o.room, 0, 1000000)) return false;
+            if (!next_int(o.room)) return false;
             o.room_given = true;
         } else if (a == "--checkpoint") {
-            if (!next_int(o.checkpoint, 0, 1000000)) return false;
+            if (!next_int(o.checkpoint)) return false;
             o.checkpoint_given = true;
         } else if (a == "--pov") {
             if (i + 1 >= argc) return false;
@@ -148,19 +142,19 @@ bool parse_args(int argc, char** argv, Options& o) {
             if (end == argv[i] || *end != '\0' || !(v > 1.0f && v < 179.0f)) return false;
             o.pov = v;
         } else if (a == "--gamemode") {
-            if (!next_int(o.mode, 0, 5)) return false;
+            if (!next_int(o.mode)) return false;
             o.mode_given = true;
         } else if (a == "--balls") {
-            if (!next_int(o.balls, 0, 1000000)) return false;
+            if (!next_int(o.balls)) return false;
             o.balls_given = true;
         } else if (a == "--force-bosses") {
             o.force_bosses = true;
         } else if (a == "--unlock") {
             o.unlock = true;
         } else if (a == "--frames") {
-            if (!next_int(o.frames, 0, 100000000)) return false;
+            if (!next_int(o.frames)) return false;
         } else if (a == "--autofire") {
-            if (!next_int(o.autofire, 0, 1000000)) return false;
+            if (!next_int(o.autofire)) return false;
         } else if (a == "--mute") {
             o.mute = true;
         } else if (a == "--realtime") {
@@ -185,41 +179,24 @@ bool parse_args(int argc, char** argv, Options& o) {
         } else if (a == "--apk-android") {
             if (i + 1 >= argc) return false;
             o.apk_android = argv[++i];
-        } else if (a == "--back") {
-            int frame = 0;
-            if (!next_int(frame, 0, 100000000)) return false;
-            o.backs.push_back(frame);
-        } else if (a == "--save-checkpoint") {
-            int frame = 0;
-            if (!next_int(frame, 0, 100000000)) return false;
-            o.saves.push_back(frame);
+        } else if (a == "--back" && i + 1 < argc) {
+            o.backs.push_back(std::atoi(argv[++i]));
+        } else if (a == "--save-checkpoint" && i + 1 < argc) {
+            o.saves.push_back(std::atoi(argv[++i]));
         } else if (a == "--click" && i + 1 < argc) {
             Options::Click c{};
-            int used = 0;
-            if (std::sscanf(argv[++i], "%d:%f:%f%n", &c.frame, &c.x, &c.y, &used) != 3 || argv[i][used] != '\0' ||
-                c.frame < 0)
-                return false;
+            if (std::sscanf(argv[++i], "%d:%f:%f", &c.frame, &c.x, &c.y) != 3) return false;
             o.clicks.push_back(c);
         } else if ((a == "--hold" || a == "--powerup") && i + 1 < argc) {
             Options::Hold c{};
-            int used = 0;
-            if (std::sscanf(argv[++i], "%d:%d%n", &c.from, &c.to, &used) != 2 || argv[i][used] != '\0' || c.from < 0 ||
-                c.to < 0)
-                return false;
+            if (std::sscanf(argv[++i], "%d:%d", &c.from, &c.to) != 2) return false;
             (a == "--hold" ? o.holds : o.powerups).push_back(c);
         } else if (a == "--screenshot" && i + 1 < argc) {
             o.screenshot = argv[++i];
         } else if (a == "--size" && i + 1 < argc) {
-            // Capped at 8K: an absurd size (99999x99999) segfaulted in window/GL setup instead of failing cleanly.
-            int used = 0;
-            if (std::sscanf(argv[++i], "%dx%d%n", &o.width, &o.height, &used) != 2 || argv[i][used] != '\0' ||
-                o.width < 64 || o.height < 64 || o.width > 7680 || o.height > 4320)
-                return false;
+            if (std::sscanf(argv[++i], "%dx%d", &o.width, &o.height) != 2 || o.width < 64 || o.height < 64) return false;
         } else if (a == "--logo" && i + 1 < argc) {
-            int used = 0;
-            if (std::sscanf(argv[++i], "%f:%f%n", &o.logo_width, &o.logo_top, &used) != 2 || argv[i][used] != '\0' ||
-                !(o.logo_width > 0.0f && o.logo_width <= 1.0f) || !(o.logo_top >= 0.0f && o.logo_top <= 1.0f))
-                return false;
+            if (std::sscanf(argv[++i], "%f:%f", &o.logo_width, &o.logo_top) != 2 || !(o.logo_width > 0.0f)) return false;
         } else if (a == "--no-hud") {
             o.no_hud = true;
         } else if (a == "--export-art" && i + 1 < argc) {
