@@ -147,6 +147,22 @@ else()
 endif()
 
 
+# Graphical launcher (Windows and Linux): one SDL3 window that builds the game's command
+# line and starts the game beside it. See tools/launcher/README.md.
+add_executable(sh_launcher tools/launcher/launcher_main.cpp)
+target_include_directories(sh_launcher PRIVATE tools/launcher)
+target_link_libraries(sh_launcher PRIVATE SDL3::SDL3)
+set_target_properties(sh_launcher PROPERTIES OUTPUT_NAME SmashHit-VR-Launcher)
+if(WIN32)
+  # GUI subsystem, no console window behind the launcher.
+  set_target_properties(sh_launcher PROPERTIES WIN32_EXECUTABLE ON)
+  if(MINGW)
+    # One self-contained .exe, like the game: no libstdc++/libgcc DLLs beside it.
+    target_link_options(sh_launcher PRIVATE -static -static-libgcc -static-libstdc++
+                        -Wl,--subsystem,windows)
+  endif()
+endif()
+
 enable_testing()
 target_include_directories(sh_assets PUBLIC ${STB_INCLUDE_DIR})
 foreach(pair "asset_decode;sh_assets" "segment_mesh;sh_assets" "physics_solver;sh_physics" "audio;sh_audio"
@@ -159,3 +175,8 @@ foreach(pair "asset_decode;sh_assets" "segment_mesh;sh_assets" "physics_solver;s
   add_test(NAME ${name} COMMAND test_${name})
 endforeach()
 target_include_directories(test_reticle PRIVATE tools)
+
+# The launcher's argument building is platform-independent logic, tested everywhere.
+add_executable(test_launcher_options tests/test_launcher_options.cpp)
+target_include_directories(test_launcher_options PRIVATE tools)
+add_test(NAME launcher_options COMMAND test_launcher_options)
